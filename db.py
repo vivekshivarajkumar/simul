@@ -22,6 +22,7 @@ from simulation import MAX_RAFFLE_TICKETS_PER_PRIZE
 
 DEFAULT_DB = "libsql://simul-viveksrk.aws-ap-south-1.turso.io"
 TURSO_AUTH_TOKEN_ENV = "TURSO_AUTH_TOKEN"
+DB_BATCH_SIZE = 1_000
 load_dotenv(Path(__file__).parent / ".env")
 
 
@@ -165,14 +166,15 @@ def _insert_dataframe(conn, table: str, df: pd.DataFrame, cols: list[str]) -> No
         return
     placeholders = ",".join("?" for _ in cols)
     col_names = ",".join(cols)
-    rows = [
-        tuple(_normalize_value(value) for value in row)
-        for row in df[cols].itertuples(index=False, name=None)
-    ]
-    conn.executemany(
-        f"INSERT INTO {table} ({col_names}) VALUES ({placeholders})",
-        rows,
-    )
+    sql = f"INSERT INTO {table} ({col_names}) VALUES ({placeholders})"
+    batch = []
+    for row in df[cols].itertuples(index=False, name=None):
+        batch.append(tuple(_normalize_value(value) for value in row))
+        if len(batch) >= DB_BATCH_SIZE:
+            conn.executemany(sql, batch)
+            batch = []
+    if batch:
+        conn.executemany(sql, batch)
 
 
 def _insert_rows(conn, sql: str, rows: list[tuple]) -> None:
@@ -182,7 +184,8 @@ def _insert_rows(conn, sql: str, rows: list[tuple]) -> None:
         tuple(_normalize_value(value) for value in row)
         for row in rows
     ]
-    conn.executemany(sql, normalized_rows)
+    for start in range(0, len(normalized_rows), DB_BATCH_SIZE):
+        conn.executemany(sql, normalized_rows[start:start + DB_BATCH_SIZE])
 
 
 def _read_sql(conn, sql: str, params=()) -> pd.DataFrame:
@@ -201,10 +204,12 @@ def _fetchone_dict(conn, sql: str, params=()) -> dict:
     return {col: row[idx] for idx, col in enumerate(columns)}
 
 
-def get_connection(db_path: str = DEFAULT_DB):
+def get_connection(db_path: str = DEFAULT_DB, *, init_schema: bool = False):
     if not str(db_path).startswith("libsql://"):
         raise ValueError("Only Turso/libSQL database URLs are supported.")
     conn = libsql.connect(database=db_path, auth_token=_require_auth_token())
+    if not init_schema:
+        return conn
     _execute_script(conn, _DDL)
     # ── Migrations: add new columns to existing DBs without dropping data ──
     _migrations = [
@@ -237,7 +242,7 @@ _CHILD_TABLES = (
 
 def clear_all_runs(db_path: str = DEFAULT_DB) -> None:
     """Remove every saved run and related rows."""
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, init_schema=True)
     for table in _CHILD_TABLES:
         conn.execute(f"DELETE FROM {table}")
     conn.execute("DELETE FROM runs")
@@ -255,15 +260,22 @@ def save_run(
     db_path: str = DEFAULT_DB,
     *,
     replace_all: bool = False,
+    progress_callback=None,
 ) -> int:
     """Persist all simulation tables. Returns the new run_id."""
+    def _progress(message: str) -> None:
+        if progress_callback:
+            progress_callback(message)
+
     if replace_all:
+        _progress("Clearing previous Turso run")
         clear_all_runs(db_path)
-    conn = get_connection(db_path)
+    conn = get_connection(db_path, init_schema=True)
 
     cfg  = res['config']
 
     # ── runs ──────────────────────────────────────────────────
+    _progress("Saving run metadata")
     cur = conn.execute(
         "INSERT INTO runs (label, scenario, seed_users, campaign_days, "
         "total_users, k_factor, created_at) VALUES (?,?,?,?,?,?,?) RETURNING run_id",
@@ -289,6 +301,7 @@ def save_run(
     for c in cols:
         if c not in udf.columns:
             udf[c] = 0.0
+    _progress(f"Saving {len(udf):,} users")
     _insert_dataframe(conn, 'users', udf, cols)
 
     # ── daily_events ──────────────────────────────────────────
@@ -318,6 +331,7 @@ def save_run(
                 'cum_pts': 'max',
                 'tier_after': 'max',
             })
+        _progress(f"Saving {len(edf):,} daily events")
         _insert_dataframe(conn, 'daily_events', edf, _event_cols)
 
     # ── raffle_entries ────────────────────────────────────────
@@ -342,6 +356,7 @@ def save_run(
                     float(eu['total_pts'] - thresh) if won else float(eu['total_pts']),
                 ))
     if raffle_rows:
+        _progress(f"Saving {len(raffle_rows):,} raffle entries")
         _insert_rows(
             conn,
             "INSERT INTO raffle_entries VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -365,6 +380,7 @@ def save_run(
             zip(at['user_ids'], at['points'], at['segments']), 1):
         lb_rows.append((run_id, 'alltime', 1, cfg.campaign_days, rank, uid, pts, seg))
     if lb_rows:
+        _progress(f"Saving {len(lb_rows):,} leaderboard entries")
         _insert_rows(
             conn,
             "INSERT INTO leaderboard_entries VALUES (?,?,?,?,?,?,?,?)",
@@ -381,12 +397,14 @@ def save_run(
             edges.append((run_id, int(referrer_id), int(referee_id),
                           int(row['join_day']), int(row['generation'])))
         if edges:
+            _progress(f"Saving {len(edges):,} referral edges")
             _insert_rows(
                 conn,
                 "INSERT INTO referral_edges VALUES (?,?,?,?,?)",
                 edges,
             )
 
+    _progress("Committing Turso save")
     conn.commit()
     conn.close()
     return run_id
@@ -396,8 +414,12 @@ def save_run(
 
 def list_runs(db_path: str = DEFAULT_DB) -> pd.DataFrame:
     conn = get_connection(db_path)
-    df   = _read_sql(conn, "SELECT * FROM runs ORDER BY run_id DESC")
-    conn.close()
+    try:
+        df = _read_sql(conn, "SELECT * FROM runs ORDER BY run_id DESC")
+    except Exception:
+        df = pd.DataFrame()
+    finally:
+        conn.close()
     return df
 
 

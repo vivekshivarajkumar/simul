@@ -181,19 +181,13 @@ if settings_changed:
 if run_requested or not _has_prior_run:
     res = run_cached(**vars(cfg))
 
-    with st.spinner("💾 Saving simulation to Turso…"):
-        _save_label = (
-            f"{scenario} · {seed_users:,} users · "
-            f"{pd.Timestamp.now().strftime('%H:%M')}"
-        )
-        _run_id = db_layer.save_run(res, label=_save_label, replace_all=True)
-
     st.session_state['simulation_result'] = res
     st.session_state.pop('scenario_results', None)
     st.session_state.pop('scenario_results_fingerprint', None)
     st.session_state['active_cfg'] = cfg
     st.session_state['_active_run_fingerprint'] = _run_fp
-    st.session_state['last_run_id'] = _run_id
+    st.session_state.pop('last_run_id', None)
+    st.session_state.pop('last_saved_fingerprint', None)
     settings_changed = False
     rerun_notice.empty()
 else:
@@ -212,6 +206,45 @@ kf = res['k_factor']
 display_seed_users = res['config'].seed_users
 display_campaign_days = res['config'].campaign_days
 selected_campaign_count = len(active_cfg.active_campaign_ids)
+
+# ── Turso save control ────────────────────────────────────────
+with st.sidebar:
+    st.divider()
+    st.subheader("💾 Turso")
+    save_disabled = st.session_state.get('last_saved_fingerprint') == active_run_fp
+    save_current_run = st.button(
+        "Save Current Run to Turso",
+        type="secondary",
+        use_container_width=True,
+        disabled=save_disabled,
+    )
+    if save_disabled:
+        st.caption(f"Saved as run #{st.session_state.get('last_run_id')}.")
+    else:
+        estimated_rows = len(res['users_df']) + len(res.get('events_df', []))
+        st.caption(f"Not saved yet · about {estimated_rows:,} rows.")
+
+if save_current_run:
+    save_status = st.sidebar.empty()
+    with st.spinner("💾 Saving current simulation to Turso…"):
+        _save_label = (
+            f"{active_cfg.scenario} · {active_cfg.seed_users:,} users · "
+            f"{pd.Timestamp.now().strftime('%H:%M')}"
+        )
+        try:
+            _run_id = db_layer.save_run(
+                res,
+                label=_save_label,
+                replace_all=True,
+                progress_callback=lambda msg: save_status.caption(f"💾 {msg}…"),
+            )
+        except Exception as exc:
+            st.sidebar.error(f"Could not save to Turso: {exc}")
+        else:
+            save_status.empty()
+            st.session_state['last_run_id'] = _run_id
+            st.session_state['last_saved_fingerprint'] = active_run_fp
+            st.sidebar.success(f"Saved as run #{_run_id}.")
 
 # ── Header ────────────────────────────────────────────────────
 _sc_colors = {'Pessimistic': '#DC2626', 'Realistic': '#0066CC', 'Optimistic': '#16A34A'}

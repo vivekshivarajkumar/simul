@@ -73,14 +73,29 @@ def render_tab7(tab, res, cfg, helpers):
         st.divider()
 
         # ── Turso saved-run explorer ──────────────────────────────
-        try:
-            run_list = db_layer.list_runs()
-        except RuntimeError as exc:
-            st.info(str(exc))
+        st.caption(
+            "Saved-run explorer uses Turso. Load it only when needed so the main dashboard stays fast."
+        )
+        load_saved_runs = st.button(
+            "Load Saved Runs from Turso",
+            type="secondary",
+            use_container_width=True,
+        )
+        if load_saved_runs:
+            with st.spinner("Loading saved runs from Turso…"):
+                try:
+                    run_list = db_layer.list_runs()
+                except RuntimeError as exc:
+                    st.info(str(exc))
+                    run_list = pd.DataFrame()
+        else:
             run_list = pd.DataFrame()
 
         if len(run_list) == 0:
-            st.info("No saved Turso run yet — run the simulation to auto-save it.")
+            if load_saved_runs:
+                st.info("No saved Turso run found.")
+            else:
+                st.info("Click the button above to load saved Turso runs.")
         else:
             latest = run_list.iloc[0]
             st.caption(
