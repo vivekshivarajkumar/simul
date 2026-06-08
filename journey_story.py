@@ -167,6 +167,15 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
                 pts=int(row['pts_ref']), color='#fb7185',
             ))
 
+        # Invite task completion
+        if row.get('pts_invite_task', 0) > 0:
+            evs_today.append(dict(
+                icon='🏁',
+                action='Invite 5 Friends Task Completed',
+                detail='+1,500 pts one-time completion reward',
+                pts=int(row['pts_invite_task']), color='#22c55e',
+            ))
+
         # Tier upgrade (detect by pts_burned_day > 0 + tier_after)
         tier_now = int(row.get('tier_after', 0))
         if tier_now > prev_tier:

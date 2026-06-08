@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS users (
     pts_share    REAL,
     pts_clicks   REAL,
     pts_ref      REAL,
+    pts_quiz     REAL DEFAULT 0,
+    pts_invite_task REAL DEFAULT 0,
     PRIMARY KEY (run_id, user_id)
 );
 
@@ -70,8 +72,12 @@ CREATE TABLE IF NOT EXISTS daily_events (
     pts_share     REAL,
     pts_clicks    REAL,
     pts_ref       REAL,
+    pts_quiz      REAL DEFAULT 0,
+    pts_invite_task REAL DEFAULT 0,
     pts_day_total REAL,
     cum_pts       REAL,
+    tier_after    INTEGER DEFAULT 0,
+    pts_burned_day REAL DEFAULT 0,
     PRIMARY KEY (run_id, user_id, day)
 );
 
@@ -120,6 +126,20 @@ def get_connection(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.executescript(_DDL)
+    # ── Migrations: add new columns to existing DBs without dropping data ──
+    _migrations = [
+        "ALTER TABLE daily_events ADD COLUMN pts_quiz REAL DEFAULT 0",
+        "ALTER TABLE users        ADD COLUMN pts_quiz REAL DEFAULT 0",
+        "ALTER TABLE daily_events ADD COLUMN pts_invite_task REAL DEFAULT 0",
+        "ALTER TABLE users        ADD COLUMN pts_invite_task REAL DEFAULT 0",
+        "ALTER TABLE daily_events ADD COLUMN tier_after INTEGER DEFAULT 0",
+        "ALTER TABLE daily_events ADD COLUMN pts_burned_day REAL DEFAULT 0",
+    ]
+    for stmt in _migrations:
+        try:
+            conn.execute(stmt)
+        except Exception:
+            pass   # column already exists — safe to ignore
     conn.commit()
     return conn
 
@@ -149,7 +169,12 @@ def save_run(res: dict, label: str = "Run", db_path: str = DEFAULT_DB) -> int:
                                                                index=udf.index))
     cols = ['run_id','user_id','segment','persona','is_gamer','join_day',
             'generation','referrer_id','total_pts','pts_login','pts_streak',
-            'pts_push','pts_trailer','pts_teaser','pts_share','pts_clicks','pts_ref']
+            'pts_push','pts_trailer','pts_teaser','pts_share','pts_clicks',
+            'pts_ref','pts_quiz','pts_invite_task']
+    # pts_quiz may be absent in older simulation results
+    for c in cols:
+        if c not in udf.columns:
+            udf[c] = 0.0
     udf[cols].to_sql('users', conn, if_exists='append', index=False)
 
     # ── daily_events ──────────────────────────────────────────

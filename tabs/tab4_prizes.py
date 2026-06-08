@@ -1,0 +1,136 @@
+"""
+tabs/tab4_prizes.py
+TAB 4 — Prize Funnel & Fairness
+"""
+
+import numpy as np
+import streamlit as st
+import plotly.graph_objects as go
+
+from simulation import TIER_COLORS, lorenz_curve
+
+
+def render_tab4(tab, res, cfg, helpers):
+    fairness_badge = helpers['fairness_badge']
+    rgba           = helpers['rgba']
+    PLOT_LAYOUT    = helpers['PLOT_LAYOUT']
+    axis_style     = helpers['axis_style']
+
+    users_df  = res['users_df']
+    raffle_df = res['raffle_df']
+
+    th_shoot = cfg.thresh_shooting_spot
+
+    with tab:
+        st.subheader("🎟️ Prize Funnel — Eligibility & Fairness Analysis")
+
+        # Eligibility funnel
+        raffle_sorted = raffle_df.sort_values('threshold')
+        fig = go.Figure(go.Funnel(
+            y=raffle_sorted['prize'],
+            x=raffle_sorted['n_eligible'],
+            textinfo='value+percent initial',
+            marker=dict(color=[rgba(TIER_COLORS[t], 0.8) for t in raffle_sorted['tier']]),
+        ))
+        fig.update_layout(**PLOT_LAYOUT, height=400,
+                          title="Users Eligible per Prize (ordered by threshold)")
+        st.plotly_chart(fig, use_container_width=True)
+
+        # Fairness scorecard table
+        st.subheader("📋 Fairness Scorecard — Every Prize")
+        disp = raffle_df[['prize', 'threshold', 'n_winners', 'n_eligible',
+                           'eligible_pct', 'total_tickets', 'gini',
+                           'fairness_score', 'days_to_reach']].copy()
+        disp.columns = ['Prize', 'Threshold (pts)', 'Winners', 'Eligible Users',
+                        'Eligible %', 'Total Tickets', 'Gini', 'Fairness Score', 'Est. Days to Reach']
+        disp['Fairness Score']   = disp['Fairness Score'].apply(fairness_badge)
+        disp['Threshold (pts)']  = disp['Threshold (pts)'].apply(lambda v: f"{v:,}")
+        disp['Eligible Users']   = disp['Eligible Users'].apply(lambda v: f"{v:,}")
+        disp['Total Tickets']    = disp['Total Tickets'].apply(lambda v: f"{v:,}")
+        st.dataframe(disp, use_container_width=True, hide_index=True)
+
+        st.caption("**Gini**: 0 = perfectly equal tickets, 1 = one user holds all tickets. "
+                   "**Fairness Score**: composite of eligibility % + ticket equality. "
+                   "🟢 >75 = excellent, 🟡 50-75 = moderate, 🔴 <50 = too skewed.")
+
+        # Lorenz curves
+        st.subheader("📐 Raffle Ticket Lorenz Curves — Inequality Visualised")
+        st.caption("The further a curve bows below the diagonal, the more skewed ticket ownership is.")
+
+        sel_prizes = st.multiselect(
+            "Select prizes to compare",
+            options=raffle_df['prize'].tolist(),
+            default=raffle_df['prize'].tolist()[:4],
+        )
+
+        fig2 = go.Figure()
+        fig2.add_trace(go.Scatter(
+            x=[0, 1], y=[0, 1], mode='lines',
+            line=dict(color='rgba(255,255,255,0.2)', dash='dash', width=1),
+            name='Perfect Equality',
+        ))
+        for i, prize_row in raffle_df[raffle_df['prize'].isin(sel_prizes)].iterrows():
+            thresh    = prize_row['threshold']
+            elig_pts  = users_df[users_df['total_pts'] >= thresh]['total_pts'].values
+            if len(elig_pts) > 0:
+                tickets  = np.floor(elig_pts / thresh)
+                x_lor, y_lor = lorenz_curve(tickets)
+                fig2.add_trace(go.Scatter(
+                    x=x_lor, y=y_lor, mode='lines',
+                    name=prize_row['prize'],
+                    line=dict(width=2),
+                ))
+        fig2.update_layout(**PLOT_LAYOUT, height=360,
+                           xaxis=dict(title="Cumulative % of Users", range=[0, 1], **axis_style()),
+                           yaxis=dict(title="Cumulative % of Tickets", range=[0, 1], **axis_style()))
+        st.plotly_chart(fig2, use_container_width=True)
+
+        # Stake & Win simulation analysis
+        st.subheader("♻️ Stake & Win — Retention Effect Analysis")
+        st.markdown("""
+        <div class='insight-box'>
+        <b>How Stake & Win works here:</b><br>
+        When a user wins a raffle, only the <b>threshold amount</b> is deducted. Losers keep all their points.
+        This means users stay motivated to keep earning after each draw — no "reset from zero" penalty.
+        </div>
+        """, unsafe_allow_html=True)
+
+        sw_cols = st.columns(len(raffle_df))
+        for i, row in raffle_df.iterrows():
+            thresh = row['threshold']
+            n_win  = row['n_actual_winners']
+            n_elig = row['n_eligible']
+            n_lose = n_elig - n_win
+            with sw_cols[i % len(sw_cols)]:
+                st.markdown(
+                    f"<div style='background:rgba(99,129,255,.06);border-radius:8px;"
+                    f"padding:10px;text-align:center;margin-bottom:8px'>"
+                    f"<div style='font-size:.68rem;color:#8a96b0'>{row['prize']}</div>"
+                    f"<div style='color:#10d9a0;font-weight:700'>{n_win:,} win</div>"
+                    f"<div style='color:#6381ff;font-size:.75rem'>{n_lose:,} keep pts</div>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+
+        # Sensitivity: what if we lower the shooting spot threshold?
+        st.subheader("🔧 Threshold Sensitivity — Shooting Spot Visit")
+        test_thresholds = range(2000, 12001, 1000)
+        elig_counts = []
+        for t in test_thresholds:
+            elig_counts.append((users_df['total_pts'] >= t).sum())
+
+        fig3 = go.Figure()
+        fig3.add_trace(go.Scatter(
+            x=list(test_thresholds), y=elig_counts,
+            mode='lines+markers', line=dict(color='#c084fc', width=2.5),
+            marker=dict(size=7, color='#c084fc'),
+            fill='tozeroy', fillcolor='rgba(192,132,252,0.08)',
+        ))
+        fig3.add_vline(x=th_shoot, line_dash='dash', line_color='#f59e0b',
+                       annotation_text=f"Current: {th_shoot:,} pts",
+                       annotation_font_color='#f59e0b')
+        fig3.update_layout(**PLOT_LAYOUT, height=260,
+                           title="Eligible Users for Shooting Spot vs. Threshold",
+                           xaxis=dict(title="Point Threshold", tickformat=',d', **axis_style()),
+                           yaxis=dict(title="Eligible Users", **axis_style()))
+        st.plotly_chart(fig3, use_container_width=True)
