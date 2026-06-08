@@ -4,6 +4,8 @@ Movie Campaign Intelligence Platform · Streamlit Dashboard
 """
 
 
+import json
+
 import streamlit as st
 import pandas as pd
 
@@ -93,9 +95,6 @@ tier_upgrade_rate = sb['tier_upgrade_rate']
 quiz_per_day      = sb['quiz_per_day']
 quiz_part_rate    = sb['quiz_part_rate']
 quiz_q_pts        = sb['quiz_q_pts']
-run_compare       = sb['run_compare']
-save_to_db        = sb['save_to_db']
-
 # ── Build config ──────────────────────────────────────────────
 cfg = SimConfig(
     seed_users=seed_users, campaign_days=campaign_days,
@@ -144,6 +143,19 @@ def run_scenarios(**kwargs):
 
 
 res = run_cached(**vars(cfg))
+scenario_results = run_scenarios(**vars(cfg))
+
+# Auto-save: each new simulation replaces all prior DB runs
+_run_fp = json.dumps(vars(cfg), sort_keys=True, default=str)
+if st.session_state.get('_db_run_fingerprint') != _run_fp:
+    with st.spinner("💾 Saving simulation to SQLite…"):
+        _save_label = (
+            f"{scenario} · {seed_users:,} users · "
+            f"{pd.Timestamp.now().strftime('%H:%M')}"
+        )
+        _run_id = db_layer.save_run(res, label=_save_label, replace_all=True)
+    st.session_state['_db_run_fingerprint'] = _run_fp
+    st.session_state['last_run_id'] = _run_id
 
 N  = res['n_total']
 kf = res['k_factor']
@@ -216,9 +228,7 @@ helpers = dict(
     PERSONA_NAMES=PERSONA_NAMES,
     PERSONA_COLORS=PERSONA_COLORS,
     TIER_COLORS=TIER_COLORS,
-    # Tab 1 extras
-    run_compare=run_compare,
-    run_scenarios_fn=run_scenarios,
+    scenario_results=scenario_results,
 )
 
 render_tab1(t1, res, cfg, helpers)
@@ -228,11 +238,3 @@ render_tab4(t4, res, cfg, helpers)
 render_tab5(t5, res, cfg, helpers)
 render_tab6(t6, res, cfg, helpers)
 render_tab7(t7, res, cfg, helpers)
-
-# ── DB save handler ───────────────────────────────────────────
-if save_to_db:
-    with st.spinner("💾 Saving simulation to SQLite…"):
-        label  = f"{scenario} · {seed_users:,} users · day {pd.Timestamp.now().strftime('%H:%M')}"
-        run_id = db_layer.save_run(res, label=label)
-        st.session_state['last_run_id'] = run_id
-    st.sidebar.success(f"✅ Saved as run_id **{run_id}**")

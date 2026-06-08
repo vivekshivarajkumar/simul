@@ -248,6 +248,19 @@ def lorenz_curve(arr: np.ndarray):
     return x_vals, y_vals
 
 
+def _new_user_lb_pct(weekly_lb: List[dict]) -> float:
+    """Share of weekly top-20 spots held by users who joined within a week of that snapshot."""
+    new_user_spots = 0
+    total_spots = 0
+    for wk in weekly_lb:
+        wk_start = (wk['week'] - 1) * 7
+        for jd in wk['join_days']:
+            total_spots += 1
+            if int(jd) >= wk_start - 7:
+                new_user_spots += 1
+    return round(new_user_spots / max(total_spots, 1) * 100, 1)
+
+
 # ── Main simulation ──────────────────────────────────────────
 def simulate(config: SimConfig):
     if len(config.active_campaign_ids) > 0:
@@ -712,16 +725,7 @@ def simulate(config: SimConfig):
     # ── K-factor ──────────────────────────────────────────────
     k_factor = round(total_referrals / config.seed_users, 3)
 
-    # ── Leaderboard fairness: how often do new users appear? ──
-    new_user_spots = 0
-    total_spots    = 0
-    for wk in weekly_lb:
-        wk_start = (wk['week'] - 1) * 7
-        for jd in wk['join_days']:
-            total_spots += 1
-            if int(jd) >= wk_start - 7:   # joined in the past week or this week
-                new_user_spots += 1
-    new_user_lb_pct = round(new_user_spots / max(total_spots, 1) * 100, 1)
+    new_user_lb_pct = _new_user_lb_pct(weekly_lb)
 
     fairness = {
         'avg_fairness_score': round(float(raffle_df['fairness_score'].mean()), 1),
@@ -964,7 +968,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         'avg_fairness_score': round(float(raffle_df['fairness_score'].mean()), 1),
         'worst_prize': raffle_df.loc[raffle_df['fairness_score'].idxmin(), 'prize'],
         'best_prize': raffle_df.loc[raffle_df['fairness_score'].idxmax(), 'prize'],
-        'new_user_lb_pct': 0.0,
+        'new_user_lb_pct': _new_user_lb_pct(weekly_lb),
         'total_referrals': total_referrals,
         'k_factor': k_factor,
         'gini_overall': round(gini_coefficient(users_df['total_pts'].to_numpy(dtype=np.float64)), 3),

@@ -145,8 +145,33 @@ def get_connection(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
 
 
 # ── Save a full simulation result ─────────────────────────────
-def save_run(res: dict, label: str = "Run", db_path: str = DEFAULT_DB) -> int:
+_CHILD_TABLES = (
+    'referral_edges', 'leaderboard_entries', 'raffle_entries',
+    'daily_events', 'users',
+)
+
+
+def clear_all_runs(db_path: str = DEFAULT_DB) -> None:
+    """Remove every saved run and related rows."""
+    conn = get_connection(db_path)
+    for table in _CHILD_TABLES:
+        conn.execute(f"DELETE FROM {table}")
+    conn.execute("DELETE FROM runs")
+    conn.execute("DELETE FROM sqlite_sequence WHERE name='runs'")
+    conn.commit()
+    conn.close()
+
+
+def save_run(
+    res: dict,
+    label: str = "Run",
+    db_path: str = DEFAULT_DB,
+    *,
+    replace_all: bool = False,
+) -> int:
     """Persist all simulation tables. Returns the new run_id."""
+    if replace_all:
+        clear_all_runs(db_path)
     conn = get_connection(db_path)
     cur  = conn.cursor()
 
@@ -178,11 +203,20 @@ def save_run(res: dict, label: str = "Run", db_path: str = DEFAULT_DB) -> int:
     udf[cols].to_sql('users', conn, if_exists='append', index=False)
 
     # ── daily_events ──────────────────────────────────────────
+    _event_cols = [
+        'run_id', 'user_id', 'day', 'did_login', 'streak_count',
+        'pts_login', 'pts_streak', 'pts_push', 'pts_trailer', 'pts_teaser',
+        'pts_share', 'pts_clicks', 'pts_ref', 'pts_quiz', 'pts_invite_task',
+        'pts_day_total', 'cum_pts', 'tier_after', 'pts_burned_day',
+    ]
     edf = res.get('events_df')
     if edf is not None and len(edf) > 0:
         edf = edf.copy()
         edf.insert(0, 'run_id', run_id)
-        edf.to_sql('daily_events', conn, if_exists='append', index=False)
+        for col in _event_cols:
+            if col not in edf.columns:
+                edf[col] = 0
+        edf[_event_cols].to_sql('daily_events', conn, if_exists='append', index=False)
 
     # ── raffle_entries ────────────────────────────────────────
     raffle_rows = []

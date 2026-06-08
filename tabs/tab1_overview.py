@@ -43,8 +43,7 @@ def render_tab1(tab, res, cfg, helpers):
     win_signed    = cfg.win_signed_box
     win_shoot     = cfg.win_shooting_spot
 
-    run_compare       = helpers.get('run_compare', False)
-    run_scenarios_fn  = helpers.get('run_scenarios_fn')
+    scenario_results = helpers.get('scenario_results', {})
 
     with tab:
         campaigns_df = res.get('campaigns_df')
@@ -117,14 +116,26 @@ def render_tab1(tab, res, cfg, helpers):
                 sc, sb, st_txt = "#0284C7", "#0A1520", f"Competitive {ratio:.0f}×"
             else:
                 sc, sb, st_txt = "#16A34A", "#0A1A0F", "Accessible"
+            campaign = row['campaign_name'] if 'campaign_name' in row.index else None
+            campaign_tag = ""
+            if campaign:
+                campaign_tag = (
+                    f"<span style='background:#0F1724;border:1px solid #2D3F5C;"
+                    f"color:#7DD3FC;border-radius:4px;padding:1px 7px;"
+                    f"font-size:.60rem;font-weight:600;letter-spacing:.03em;"
+                    f"white-space:nowrap'>{campaign}</span>"
+                )
             return f"""
             <div style='display:grid;grid-template-columns:1fr auto;
                 align-items:start;background:#131B28;
                 border:1px solid #1E2D42;border-radius:6px;
                 padding:8px 10px;margin-bottom:5px'>
               <div>
-                <div style='font-size:.80rem;font-weight:600;color:#CBD5E1;
-                            margin-bottom:2px'>{prize}</div>
+                <div style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+                            margin-bottom:2px'>
+                  <div style='font-size:.80rem;font-weight:600;color:#CBD5E1'>{prize}</div>
+                  {campaign_tag}
+                </div>
                 <div style='font-size:.68rem;color:#4A5568'>
                   <b style='color:#94A3B8'>{thresh:,} pts</b>
                   &nbsp;·&nbsp;{n_elig:,} ({pct:.1f}%) qualify
@@ -139,7 +150,10 @@ def render_tab1(tab, res, cfg, helpers):
               </div>
             </div>"""
 
-        rows       = list(raffle_df.iterrows())
+        display_df = raffle_df
+        if 'campaign_name' in raffle_df.columns and raffle_df['campaign_name'].nunique() > 1:
+            display_df = raffle_df.sort_values('campaign_name', kind='stable')
+        rows       = list(display_df.iterrows())
         mid        = (len(rows) + 1) // 2
         left_html  = "".join(_prize_card(r) for _, r in rows[:mid])
         right_html = "".join(_prize_card(r) for _, r in rows[mid:])
@@ -279,16 +293,12 @@ def render_tab1(tab, res, cfg, helpers):
             st.plotly_chart(fig3, use_container_width=True)
             st.caption("Bars = eligible pool. │ white tick = seats. Huge gap → very competitive.")
 
-        # Scenario comparison (if button clicked)
-        if run_compare or 'scenario_results' in st.session_state:
-            if run_compare and run_scenarios_fn is not None:
-                st.session_state['scenario_results'] = run_scenarios_fn(**vars(cfg))
-            sc_res = st.session_state.get('scenario_results', {})
-
+        # Scenario comparison (all 3 run by default)
+        if scenario_results:
             st.subheader("⚖️ Scenario Comparison")
             sc_cols = st.columns(3)
             colors  = {'Pessimistic': '#fb7185', 'Realistic': '#6381ff', 'Optimistic': '#10d9a0'}
-            for i, (sc_name, sc_data) in enumerate(sc_res.items()):
+            for i, (sc_name, sc_data) in enumerate(scenario_results.items()):
                 with sc_cols[i]:
                     sc_n    = sc_data['n_total']
                     sc_k    = sc_data['k_factor']

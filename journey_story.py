@@ -97,6 +97,17 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
                 pts=int(row['pts_push']), color='#38bdf8',
             ))
 
+        # Daily quiz (login required)
+        if row.get('pts_quiz', 0) > 0:
+            pts_q = int(row['pts_quiz'])
+            evs_today.append(dict(
+                icon='🧠',
+                action='Daily Quiz',
+                detail=f'Correct answers · +{pts_q:,} pts',
+                pts=pts_q,
+                color='#818cf8',
+            ))
+
         # Trailer
         if row['pts_trailer'] > 0:
             evs_today.append(dict(

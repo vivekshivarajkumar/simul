@@ -293,11 +293,12 @@ def render_sidebar() -> dict:
             )
 
         st.divider()
-        run_compare = st.button("🔄 Compare All 3 Scenarios", use_container_width=True)
-        st.divider()
-        save_to_db  = st.button("💾 Save Run to SQLite DB",   use_container_width=True)
         if 'last_run_id' in st.session_state:
-            st.caption(f"Last saved run_id: **{st.session_state['last_run_id']}**")
+            st.caption(
+                f"💾 Current run auto-saved · run_id **{st.session_state['last_run_id']}**"
+            )
+        else:
+            st.caption("💾 Each simulation auto-saves to SQLite (replaces prior runs)")
 
     return dict(
         seed_users=seed_users,
@@ -351,6 +352,4 @@ def render_sidebar() -> dict:
         quiz_per_day=quiz_per_day,
         quiz_part_rate=quiz_part_rate,
         quiz_q_pts=tuple(quiz_q_pts),
-        run_compare=run_compare,
-        save_to_db=save_to_db,
     )
