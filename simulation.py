@@ -88,6 +88,48 @@ SCENARIO_PARAMS = {
 }
 
 TIER_COLORS    = {'bronze': '#cd7f32', 'silver': '#b0b8c1', 'gold': '#f59e0b', 'platinum': '#c084fc'}
+MAX_CLICKS_PER_SHARE = 100
+
+
+def _apply_engagement_transitions(
+    seg_a: np.ndarray,
+    mult_a: np.ndarray,
+    inactive_days_a: np.ndarray,
+    idx: np.ndarray,
+    active_today: np.ndarray,
+    strong_today: np.ndarray,
+    enabled: bool,
+) -> tuple[int, int]:
+    """Decay inactive users and reactivate users with strong engagement."""
+    if len(idx) == 0:
+        return 0, 0
+
+    inactive_days_a[idx] = np.where(active_today, 0, inactive_days_a[idx] + 1)
+    if not enabled:
+        return 0, 0
+
+    cur_inactive = inactive_days_a[idx]
+    cur_seg = seg_a[idx]
+
+    decay_today = (
+        (~active_today)
+        & np.isin(cur_inactive, [7, 14, 30])
+        & (cur_seg < len(SEG_NAMES) - 1)
+    )
+    if decay_today.any():
+        decayed_idx = idx[decay_today]
+        seg_a[decayed_idx] += 1
+
+    reactivate_today = active_today & strong_today & (cur_seg > 0)
+    if reactivate_today.any():
+        reactivated_idx = idx[reactivate_today]
+        seg_a[reactivated_idx] -= 1
+
+    changed_idx = idx[decay_today | reactivate_today]
+    if len(changed_idx) > 0:
+        mult_a[changed_idx] = SEG_MULTIPLIERS[seg_a[changed_idx]]
+
+    return int(decay_today.sum()), int(reactivate_today.sum())
 
 
 @dataclass
@@ -142,6 +184,12 @@ class SimConfig:
     invite_task_required_friends: int = 5
     pts_invite_task: int = 1_500
 
+    # Campaign primary task completion rates
+    trailer_completion_rate: float = 0.55
+    teaser_completion_rate:  float = 0.50
+    promo_completion_rate:   float = 0.45
+    invite_task_completion_rate: float = 0.85
+
     # Prize thresholds
     thresh_shooting_spot:     int = 8_000
     thresh_audio_launch:      int = 5_000
@@ -180,6 +228,9 @@ class SimConfig:
     quiz_per_day:            int   = 1       # quizzes that run each day
     quiz_participation_rate: float = 0.30    # fraction of logged-in users who attempt each quiz
     quiz_question_pts:       tuple = (100, 100, 100, 100)  # pts per question (variable length)
+
+    # Engagement state transitions
+    engagement_decay_enabled: bool = True
 
     # Optional override — set from UI sliders to bypass hardcoded scenario defaults
     scenario_params_override: object = None  # ScenarioParams | None
@@ -354,6 +405,7 @@ def simulate(config: SimConfig):
     # ── Behaviour tracking ────────────────────────────────────
     streak_a   = np.zeros(MAX, dtype=np.int16)
     prev_login = np.zeros(MAX, dtype=bool)
+    inactive_days_a = np.zeros(MAX, dtype=np.int16)
     push_done  = np.zeros(MAX, dtype=bool)
     referral_count_a = np.zeros(MAX, dtype=np.int16)
     invite_task_done = np.zeros(MAX, dtype=bool)
@@ -386,10 +438,12 @@ def simulate(config: SimConfig):
             daily_records.append({
                 'day': day + 1, 'new_users': 0,
                 'total_users': N, 'pts_awarded': 0.0, 'n_active': 0,
+                'n_decayed': 0, 'n_reactivated': 0,
             })
             continue
 
         m       = mult_a[idx].astype(np.float64)
+        rate_scale = m / max(float((sp.seg_shares * SEG_MULTIPLIERS).sum()), 0.001)
         day_pts = np.zeros(n_a, dtype=np.float64)
 
         # 1. Daily login — scaled by scenario login_mult
@@ -422,24 +476,27 @@ def simulate(config: SimConfig):
         push_done[idx]  |= did_push
         pts_push_a[idx] += dp_push
 
-        # 4. Watch full trailer — scaled by scenario content_mult
-        tr_p      = np.clip(0.40 * m / 2.5 * 5.0 / D * sp.content_mult, 0.0, 0.18)
+        # 4. Watch full trailer — explicit campaign completion target over campaign duration
+        tr_target = np.clip(config.trailer_completion_rate * rate_scale * sp.content_mult, 0.0, 0.99)
+        tr_p      = 1.0 - np.power(1.0 - tr_target, 1.0 / max(D, 1))
         did_tr    = rng.random(n_a) < tr_p
         dp_tr     = did_tr.astype(np.float64) * config.pts_watch_trailer
         day_pts  += dp_tr
         pts_trailer_a[idx] += dp_tr
         task_trailer_done[idx[did_tr]] = True
 
-        # 5. Watch teaser — scaled by scenario content_mult
-        ts_p      = np.clip(0.45 * m / 2.5 * 5.0 / D * sp.content_mult, 0.0, 0.20)
+        # 5. Watch teaser — explicit campaign completion target over campaign duration
+        ts_target = np.clip(config.teaser_completion_rate * rate_scale * sp.content_mult, 0.0, 0.99)
+        ts_p      = 1.0 - np.power(1.0 - ts_target, 1.0 / max(D, 1))
         did_ts    = rng.random(n_a) < ts_p
         dp_ts     = did_ts.astype(np.float64) * config.pts_watch_teaser
         day_pts  += dp_ts
         pts_teaser_a[idx] += dp_ts
         task_teaser_done[idx[did_ts]] = True
 
-        # 5b. Watch promo — campaign-specific content task
-        pr_p      = np.clip(0.43 * m / 2.5 * 5.0 / D * sp.content_mult, 0.0, 0.19)
+        # 5b. Watch promo — explicit campaign completion target over campaign duration
+        pr_target = np.clip(config.promo_completion_rate * rate_scale * sp.content_mult, 0.0, 0.99)
+        pr_p      = 1.0 - np.power(1.0 - pr_target, 1.0 / max(D, 1))
         did_pr    = rng.random(n_a) < pr_p
         dp_pr     = did_pr.astype(np.float64) * config.pts_watch_promo
         day_pts  += dp_pr
@@ -471,9 +528,8 @@ def simulate(config: SimConfig):
 
             gam_sh = did_share & gam
             if gam_sh.any():
-                clicks[gam_sh] = np.minimum(
-                    clicks[gam_sh] * config.gamer_click_multiplier, 5000.0
-                )
+                clicks[gam_sh] = clicks[gam_sh] * config.gamer_click_multiplier
+            clicks = np.minimum(clicks, MAX_CLICKS_PER_SHARE)
 
             click_pts_day = clicks * avg_click_pts
             day_pts += click_pts_day
@@ -516,7 +572,9 @@ def simulate(config: SimConfig):
         # 9. Movie invite task — user sends the required invites (not installs)
         dp_invite_task = np.zeros(n_a, dtype=np.float64)
         if config.invite_task_required_friends > 0 and config.pts_invite_task > 0:
-            task_completed = ~invite_task_done[idx]
+            invite_target = np.clip(config.invite_task_completion_rate * rate_scale, 0.0, 0.99)
+            invite_p = 1.0 - np.power(1.0 - invite_target, 1.0 / max(D, 1))
+            task_completed = (~invite_task_done[idx]) & (rng.random(n_a) < invite_p)
             if task_completed.any():
                 dp_invite_task = task_completed.astype(np.float64) * config.pts_invite_task
                 day_pts += dp_invite_task
@@ -547,6 +605,20 @@ def simulate(config: SimConfig):
         total_pts[idx] += day_pts
         week_pts[idx]  += day_pts
         month_pts[idx] += day_pts
+
+        active_today = (day_pts > 0) | logged
+        strong_today = (
+            (day_pts >= 1000.0)
+            | (logged & (new_s >= 7))
+            | did_ref
+            | (dp_invite_task > 0)
+            | (dp_quiz >= float(sum(config.quiz_question_pts)))
+        )
+        n_decayed, n_reactivated = _apply_engagement_transitions(
+            seg_a, mult_a, inactive_days_a, idx,
+            active_today, strong_today,
+            config.engagement_decay_enabled,
+        )
 
         # ── Per-day event capture (only users who earned > 0) ─
         earners = day_pts > 0
@@ -613,6 +685,8 @@ def simulate(config: SimConfig):
             'total_users': N,
             'pts_awarded': float(day_pts.sum()),
             'n_active':    n_a,
+            'n_decayed':   n_decayed,
+            'n_reactivated': n_reactivated,
         })
 
         # Weekly leaderboard snapshot (every 7 days)
@@ -660,6 +734,7 @@ def simulate(config: SimConfig):
         'is_gamer':   gamer_a[:N],
         'join_day':   join_a[:N].astype(int),
         'generation': gen_a[:N].astype(int),
+        'inactive_days': inactive_days_a[:N].astype(int),
         'tier':       tier_a[:N].astype(int),
         'pts_burned_tier': pts_burned_tier_a[:N].astype(float),
         'total_pts':  total_pts[:N].astype(float),
@@ -858,17 +933,20 @@ def _campaign_result_config(config: SimConfig, campaign: MovieCampaign, campaign
 
 def _campaign_daily_frame(result: dict, campaign: MovieCampaign, horizon_days: int) -> pd.DataFrame:
     daily = result['daily_df'].copy()
+    for col in ('n_decayed', 'n_reactivated'):
+        if col not in daily.columns:
+            daily[col] = 0
     daily['global_day'] = daily['day'] + campaign.start_day
 
     frame = pd.DataFrame({'day': np.arange(1, horizon_days + 1, dtype=int)})
     frame = frame.merge(
-        daily[['global_day', 'new_users', 'pts_awarded', 'n_active', 'total_users']]
+        daily[['global_day', 'new_users', 'pts_awarded', 'n_active', 'total_users', 'n_decayed', 'n_reactivated']]
             .rename(columns={'global_day': 'day'}),
         on='day',
         how='left',
     )
-    frame[['new_users', 'pts_awarded', 'n_active']] = (
-        frame[['new_users', 'pts_awarded', 'n_active']].fillna(0.0)
+    frame[['new_users', 'pts_awarded', 'n_active', 'n_decayed', 'n_reactivated']] = (
+        frame[['new_users', 'pts_awarded', 'n_active', 'n_decayed', 'n_reactivated']].fillna(0.0)
     )
 
     campaign_start = campaign.start_day + 1
@@ -891,14 +969,18 @@ def _aggregate_daily_frames(frames: List[pd.DataFrame], horizon_days: int) -> pd
         'total_users': np.zeros(horizon_days, dtype=float),
         'pts_awarded': np.zeros(horizon_days, dtype=float),
         'n_active': np.zeros(horizon_days, dtype=float),
+        'n_decayed': np.zeros(horizon_days, dtype=float),
+        'n_reactivated': np.zeros(horizon_days, dtype=float),
     })
     for frame in frames:
-        daily[['new_users', 'total_users', 'pts_awarded', 'n_active']] += (
-            frame[['new_users', 'total_users', 'pts_awarded', 'n_active']]
+        daily[['new_users', 'total_users', 'pts_awarded', 'n_active', 'n_decayed', 'n_reactivated']] += (
+            frame[['new_users', 'total_users', 'pts_awarded', 'n_active', 'n_decayed', 'n_reactivated']]
         )
     daily['new_users'] = daily['new_users'].astype(int)
     daily['total_users'] = daily['total_users'].astype(int)
     daily['n_active'] = daily['n_active'].astype(int)
+    daily['n_decayed'] = daily['n_decayed'].astype(int)
+    daily['n_reactivated'] = daily['n_reactivated'].astype(int)
     daily['cum_pts'] = daily['pts_awarded'].cumsum()
     daily['cum_users'] = daily['total_users']
     return daily
@@ -918,7 +1000,7 @@ def _portfolio_leaderboard(users_df: pd.DataFrame, campaign_days: int) -> Dict[s
 def _aggregate_portfolio_users(campaign_users_df: pd.DataFrame) -> pd.DataFrame:
     """Collapse repeated seed users across campaigns into one shared user row."""
     first_cols = [
-        'segment', 'seg_id', 'persona', 'is_gamer', 'join_day', 'generation',
+        'segment', 'seg_id', 'persona', 'is_gamer', 'join_day', 'generation', 'inactive_days',
     ]
     sum_cols = [
         col for col in campaign_users_df.columns
@@ -943,7 +1025,7 @@ def _aggregate_portfolio_users(campaign_users_df: pd.DataFrame) -> pd.DataFrame:
     return users_df
 
 
-def simulate_movie_campaigns(config: SimConfig) -> dict:
+def _simulate_movie_campaigns_independent(config: SimConfig) -> dict:
     campaigns = _selected_movie_campaigns(config.active_campaign_ids)
     horizon_days = max(c.start_day + c.duration_days for c in campaigns)
 
@@ -1105,6 +1187,531 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         referrer_series=referrer_series,
         config=portfolio_config,
         n_total=int(len(users_df)),
+        k_factor=k_factor,
+        campaigns_df=pd.DataFrame(campaign_summaries),
+        is_portfolio=True,
+    )
+
+
+def simulate_movie_campaigns(config: SimConfig) -> dict:
+    campaigns = _selected_movie_campaigns(config.active_campaign_ids)
+    if len(campaigns) == 1:
+        return _simulate_movie_campaigns_independent(config)
+
+    rng = np.random.default_rng(config.random_seed)
+    sp = config.scenario_params
+    horizon_days = max(c.start_day + c.duration_days for c in campaigns)
+    thresholds = config.prize_thresholds()
+    n_winners = config.prize_winners()
+
+    max_users = config.seed_users * 12
+    n_users = config.seed_users
+
+    seg_a = np.full(max_users, -1, dtype=np.int8)
+    persona_a = np.full(max_users, -1, dtype=np.int8)
+    gamer_a = np.zeros(max_users, dtype=bool)
+    join_a = np.full(max_users, 9999, dtype=np.int16)
+    gen_a = np.full(max_users, -1, dtype=np.int8)
+    mult_a = np.zeros(max_users, dtype=np.float32)
+    referrer_a = np.full(max_users, -1, dtype=np.int32)
+
+    seg_a[:n_users] = rng.choice(len(sp.seg_shares), n_users, p=sp.seg_shares)
+    persona_a[:n_users] = rng.choice(len(PERSONA_SHARES), n_users, p=PERSONA_SHARES)
+    gamer_a[:n_users] = rng.random(n_users) < config.gamer_pct
+    join_a[:n_users] = 0
+    gen_a[:n_users] = 0
+    mult_a[:n_users] = SEG_MULTIPLIERS[seg_a[:n_users]]
+
+    total_pts = np.zeros(max_users, dtype=np.float32)
+    week_pts = np.zeros(max_users, dtype=np.float32)
+    month_pts = np.zeros(max_users, dtype=np.float32)
+    tier_a = np.zeros(max_users, dtype=np.int8)
+    pts_burned_tier_a = np.zeros(max_users, dtype=np.float32)
+    streak_a = np.zeros(max_users, dtype=np.int16)
+    prev_login = np.zeros(max_users, dtype=bool)
+    inactive_days_a = np.zeros(max_users, dtype=np.int16)
+    push_done = np.zeros(max_users, dtype=bool)
+    successful_referrals_a = np.zeros(max_users, dtype=np.int16)
+
+    pts_login_a = np.zeros(max_users, dtype=np.float32)
+    pts_streak_a = np.zeros(max_users, dtype=np.float32)
+    pts_push_a = np.zeros(max_users, dtype=np.float32)
+    pts_ref_a = np.zeros(max_users, dtype=np.float32)
+    pts_quiz_a = np.zeros(max_users, dtype=np.float32)
+
+    campaign_state = {}
+    for campaign in campaigns:
+        campaign_state[campaign.campaign_id] = dict(
+            campaign=campaign,
+            pts_trailer=np.zeros(max_users, dtype=np.float32),
+            pts_teaser=np.zeros(max_users, dtype=np.float32),
+            pts_promo=np.zeros(max_users, dtype=np.float32),
+            pts_share=np.zeros(max_users, dtype=np.float32),
+            pts_clicks=np.zeros(max_users, dtype=np.float32),
+            pts_invite_task=np.zeros(max_users, dtype=np.float32),
+            task_trailer_done=np.zeros(max_users, dtype=bool),
+            task_teaser_done=np.zeros(max_users, dtype=bool),
+            task_promo_done=np.zeros(max_users, dtype=bool),
+            task_share_done=np.zeros(max_users, dtype=bool),
+            task_clicks_done=np.zeros(max_users, dtype=bool),
+            invite_task_completed=np.zeros(max_users, dtype=bool),
+            campaign_tasks_complete=np.zeros(max_users, dtype=bool),
+            weekly_lb=[],
+            monthly_lb=[],
+        )
+
+    click_wts = np.array([0.40, 0.30, 0.15, 0.15])
+    click_vals = np.array([
+        config.pts_click_trailer, config.pts_click_teaser,
+        config.pts_click_poster, config.pts_click_promo,
+    ], dtype=np.float32)
+    avg_click_pts = float((click_wts * click_vals).sum())
+    base_rate_scale = max(float((sp.seg_shares * SEG_MULTIPLIERS).sum()), 0.001)
+
+    daily_records = []
+    event_rows = []
+    weekly_lb = []
+    monthly_lb = []
+    total_referrals = 0
+
+    for day in range(horizon_days):
+        active_mask = join_a[:n_users] <= day
+        idx = np.where(active_mask)[0]
+        n_active = len(idx)
+        day_new_users = 0
+        n_decayed = 0
+        n_reactivated = 0
+        day_pts_all = np.zeros(n_active, dtype=np.float64)
+
+        if n_active > 0:
+            m = mult_a[idx].astype(np.float64)
+            rate_scale = m / base_rate_scale
+
+            login_p = np.clip(0.65 * m / 2.5 * sp.login_mult, 0.03, 0.95)
+            logged = rng.random(n_active) < login_p
+            dp_login = logged.astype(np.float64) * config.pts_daily_login
+            day_pts_all += dp_login
+            pts_login_a[idx] += dp_login
+
+            old_s = streak_a[idx].astype(np.int32)
+            old_prv = prev_login[idx]
+            new_s = np.where(logged, np.where(old_prv, old_s + 1, 1), 0)
+            streak_a[idx] = new_s.astype(np.int16)
+            prev_login[idx] = logged
+            bonus = np.zeros(n_active, dtype=np.float64)
+            bonus += ((new_s % 7 == 0) & (new_s > 0) & logged) * config.pts_streak_7
+            bonus += ((new_s % 15 == 0) & (new_s > 0) & logged) * config.pts_streak_15
+            bonus += ((new_s % 30 == 0) & (new_s > 0) & logged) * config.pts_streak_30
+            day_pts_all += bonus
+            pts_streak_a[idx] += bonus
+
+            not_done = ~push_done[idx]
+            push_p = np.clip(0.55 * m / 2.5 * 0.12, 0.0, 0.15)
+            did_push = not_done & (rng.random(n_active) < push_p)
+            dp_push = did_push.astype(np.float64) * config.pts_push_notif
+            day_pts_all += dp_push
+            push_done[idx] |= did_push
+            pts_push_a[idx] += dp_push
+
+            ref_p = np.clip(0.014 * m * config.referral_conv_rate * sp.ref_mult, 0.0, 0.08)
+            did_ref = logged & (rng.random(n_active) < ref_p)
+            n_new = int(did_ref.sum())
+            dp_ref = np.zeros(n_active, dtype=np.float64)
+            if n_new > 0 and n_users + n_new < max_users:
+                referrer_ids = idx[did_ref]
+                dp_ref = did_ref.astype(np.float64) * config.pts_referral_each
+                day_pts_all += dp_ref
+                pts_ref_a[idx] += dp_ref
+                successful_referrals_a[referrer_ids] += 1
+
+                end = n_users + n_new
+                new_segs = rng.choice(len(sp.seg_shares), n_new, p=sp.seg_shares)
+                seg_a[n_users:end] = new_segs
+                persona_a[n_users:end] = rng.choice(len(PERSONA_SHARES), n_new, p=PERSONA_SHARES)
+                gamer_a[n_users:end] = rng.random(n_new) < config.gamer_pct
+                join_a[n_users:end] = day
+                gen_a[n_users:end] = np.clip(gen_a[referrer_ids] + 1, 0, 10)
+                mult_a[n_users:end] = SEG_MULTIPLIERS[new_segs].astype(np.float32)
+                referrer_a[n_users:end] = referrer_ids.astype(np.int32)
+                total_pts[n_users:end] = float(config.pts_referral_each)
+                week_pts[n_users:end] = float(config.pts_referral_each)
+                month_pts[n_users:end] = float(config.pts_referral_each)
+                pts_ref_a[n_users:end] = float(config.pts_referral_each)
+
+                day_new_users = n_new
+                total_referrals += n_new
+                n_users = end
+
+            dp_quiz = np.zeros(n_active, dtype=np.float64)
+            if config.quiz_per_day > 0 and len(config.quiz_question_pts) > 0:
+                seg_eng = np.clip((m / 2.5), 0.1, 1.0)
+                q_correct_prob = np.clip(0.25 + 0.60 * seg_eng, 0.25, 0.90)
+                for _ in range(config.quiz_per_day):
+                    part_mask = logged & (rng.random(n_active) < config.quiz_participation_rate)
+                    for q_val in config.quiz_question_pts:
+                        answered = part_mask & (rng.random(n_active) < q_correct_prob)
+                        dp_quiz += answered.astype(np.float64) * float(q_val)
+            day_pts_all += dp_quiz
+            pts_quiz_a[idx] += dp_quiz
+
+            for state in campaign_state.values():
+                campaign = state['campaign']
+                if not (campaign.start_day <= day < campaign.start_day + campaign.duration_days):
+                    continue
+                local_day = day - campaign.start_day
+                D = max(campaign.duration_days, 1)
+                c_day_pts = np.zeros(n_active, dtype=np.float64)
+
+                not_tr = ~state['task_trailer_done'][idx]
+                tr_target = np.clip(config.trailer_completion_rate * rate_scale * sp.content_mult, 0.0, 0.99)
+                did_tr = not_tr & (rng.random(n_active) < (1.0 - np.power(1.0 - tr_target, 1.0 / D)))
+                dp_tr = did_tr.astype(np.float64) * config.pts_watch_trailer
+                c_day_pts += dp_tr
+                state['pts_trailer'][idx] += dp_tr
+                state['task_trailer_done'][idx[did_tr]] = True
+
+                not_ts = ~state['task_teaser_done'][idx]
+                ts_target = np.clip(config.teaser_completion_rate * rate_scale * sp.content_mult, 0.0, 0.99)
+                did_ts = not_ts & (rng.random(n_active) < (1.0 - np.power(1.0 - ts_target, 1.0 / D)))
+                dp_ts = did_ts.astype(np.float64) * config.pts_watch_teaser
+                c_day_pts += dp_ts
+                state['pts_teaser'][idx] += dp_ts
+                state['task_teaser_done'][idx[did_ts]] = True
+
+                not_pr = ~state['task_promo_done'][idx]
+                pr_target = np.clip(config.promo_completion_rate * rate_scale * sp.content_mult, 0.0, 0.99)
+                did_pr = not_pr & (rng.random(n_active) < (1.0 - np.power(1.0 - pr_target, 1.0 / D)))
+                dp_pr = did_pr.astype(np.float64) * config.pts_watch_promo
+                c_day_pts += dp_pr
+                state['pts_promo'][idx] += dp_pr
+                state['task_promo_done'][idx[did_pr]] = True
+
+                not_inv = ~state['invite_task_completed'][idx]
+                invite_target = np.clip(config.invite_task_completion_rate * rate_scale, 0.0, 0.99)
+                did_inv = not_inv & (rng.random(n_active) < (1.0 - np.power(1.0 - invite_target, 1.0 / D)))
+                dp_inv = did_inv.astype(np.float64) * config.pts_invite_task
+                c_day_pts += dp_inv
+                state['pts_invite_task'][idx] += dp_inv
+                state['invite_task_completed'][idx[did_inv]] = True
+
+                sh_p = np.clip(0.22 * m / 2.5 * 4.0 / D * sp.share_mult, 0.0, 0.12)
+                did_share = rng.random(n_active) < sh_p
+                dp_sh = did_share.astype(np.float64) * config.pts_share_content
+                c_day_pts += dp_sh
+                state['pts_share'][idx] += dp_sh
+                state['task_share_done'][idx[did_share]] = True
+
+                click_pts_day = np.zeros(n_active, dtype=np.float64)
+                if did_share.any():
+                    per = persona_a[idx]
+                    gam = gamer_a[idx]
+                    clicks = np.zeros(n_active, dtype=np.float64)
+                    for pid, (cmin, cmax) in enumerate(PERSONA_RANGES):
+                        mask = did_share & (per == pid)
+                        if mask.any():
+                            sc_min = max(1, int(cmin * sp.click_mult))
+                            sc_max = max(sc_min + 1, int(cmax * sp.click_mult))
+                            clicks[mask] = rng.integers(sc_min, sc_max + 1, int(mask.sum()))
+                    gam_sh = did_share & gam
+                    if gam_sh.any():
+                        clicks[gam_sh] = clicks[gam_sh] * config.gamer_click_multiplier
+                    clicks = np.minimum(clicks, MAX_CLICKS_PER_SHARE)
+                    click_pts_day = clicks * avg_click_pts
+                    c_day_pts += click_pts_day
+                state['pts_clicks'][idx] += click_pts_day
+                state['task_clicks_done'][idx[click_pts_day > 0]] = True
+
+                state['campaign_tasks_complete'][:n_users] = _campaign_tasks_ready_mask(
+                    n_users, config,
+                    state['task_trailer_done'], state['task_teaser_done'],
+                    state['task_promo_done'], state['invite_task_completed'],
+                )
+
+                day_pts_all += c_day_pts
+
+                campaign_earners = c_day_pts > 0
+                if campaign_earners.any():
+                    for pos in np.where(campaign_earners)[0]:
+                        uid = int(idx[pos])
+                        event_rows.append({
+                            'user_id': uid,
+                            'day': day + 1,
+                            'did_login': bool(logged[pos]),
+                            'streak_count': int(streak_a[uid]),
+                            'pts_login': float(dp_login[pos]),
+                            'pts_streak': float(bonus[pos]),
+                            'pts_push': float(dp_push[pos]),
+                            'pts_trailer': float(dp_tr[pos]),
+                            'pts_teaser': float(dp_ts[pos]),
+                            'pts_promo': float(dp_pr[pos]),
+                            'pts_share': float(dp_sh[pos]),
+                            'pts_clicks': float(click_pts_day[pos]),
+                            'pts_ref': float(dp_ref[pos]),
+                            'pts_quiz': float(dp_quiz[pos]),
+                            'pts_invite_task': float(dp_inv[pos]),
+                            'pts_day_total': float(day_pts_all[pos]),
+                            'cum_pts': 0.0,
+                            'tier_after': 0,
+                            'pts_burned_day': 0.0,
+                            'campaign_id': campaign.campaign_id,
+                            'campaign_name': campaign.movie_name,
+                            'campaign_day': local_day + 1,
+                        })
+
+            total_pts[idx] += day_pts_all
+            week_pts[idx] += day_pts_all
+            month_pts[idx] += day_pts_all
+
+            active_today = (day_pts_all > 0) | logged
+            strong_today = (
+                (day_pts_all >= 1000.0)
+                | (logged & (new_s >= 7))
+                | did_ref
+                | (dp_quiz >= float(sum(config.quiz_question_pts)))
+            )
+            n_decayed, n_reactivated = _apply_engagement_transitions(
+                seg_a, mult_a, inactive_days_a, idx,
+                active_today, strong_today,
+                config.engagement_decay_enabled,
+            )
+
+            tc_s = float(config.tier_silver_cost)
+            tc_g = float(config.tier_gold_cost)
+            tc_p = float(config.tier_platinum_cost)
+            rate = config.tier_upgrade_rate * sp.tier_rate_mult
+            tp_n = total_pts[:n_users]
+            upgraded_today = np.zeros(n_users, dtype=bool)
+            ns = (~upgraded_today) & (tier_a[:n_users] == 0) & (tp_n >= tc_s) & (rng.random(n_users) < rate)
+            tier_a[:n_users] = np.where(ns, 1, tier_a[:n_users])
+            total_pts[:n_users] -= ns * tc_s
+            pts_burned_tier_a[:n_users] += ns * tc_s
+            upgraded_today |= ns
+            sg = (~upgraded_today) & (tier_a[:n_users] == 1) & (tp_n >= tc_g) & (rng.random(n_users) < rate)
+            tier_a[:n_users] = np.where(sg, 2, tier_a[:n_users])
+            total_pts[:n_users] -= sg * tc_g
+            pts_burned_tier_a[:n_users] += sg * tc_g
+            upgraded_today |= sg
+            gp = (~upgraded_today) & (tier_a[:n_users] == 2) & (tp_n >= tc_p) & (rng.random(n_users) < rate)
+            tier_a[:n_users] = np.where(gp, 3, tier_a[:n_users])
+            total_pts[:n_users] -= gp * tc_p
+            pts_burned_tier_a[:n_users] += gp * tc_p
+
+        daily_records.append({
+            'day': day + 1,
+            'new_users': day_new_users,
+            'total_users': n_users,
+            'pts_awarded': float(day_pts_all.sum()) if n_active > 0 else 0.0,
+            'n_active': n_active,
+            'n_decayed': n_decayed,
+            'n_reactivated': n_reactivated,
+        })
+
+        if (day + 1) % 7 == 0:
+            top20 = np.argsort(week_pts[:n_users])[-20:][::-1]
+            weekly_lb.append({
+                'week': (day + 1) // 7,
+                'day_end': day + 1,
+                'user_ids': top20.tolist(),
+                'points': week_pts[top20].tolist(),
+                'segments': [SEG_NAMES[int(seg_a[i])] for i in top20],
+                'join_days': join_a[top20].tolist(),
+                'gens': gen_a[top20].tolist(),
+            })
+            week_pts[:n_users] = 0.0
+
+        if (day + 1) % 30 == 0:
+            top20 = np.argsort(month_pts[:n_users])[-20:][::-1]
+            monthly_lb.append({
+                'month': (day + 1) // 30,
+                'day_end': day + 1,
+                'user_ids': top20.tolist(),
+                'points': month_pts[top20].tolist(),
+                'segments': [SEG_NAMES[int(seg_a[i])] for i in top20],
+                'join_days': join_a[top20].tolist(),
+                'gens': gen_a[top20].tolist(),
+            })
+            month_pts[:n_users] = 0.0
+
+    campaign_user_frames = []
+    raffle_frames = []
+    campaign_summaries = []
+    for state in campaign_state.values():
+        campaign = state['campaign']
+        active_users = np.where(join_a[:n_users] <= campaign.start_day + campaign.duration_days - 1)[0]
+        c_total = (
+            state['pts_trailer'][:n_users] + state['pts_teaser'][:n_users]
+            + state['pts_promo'][:n_users] + state['pts_share'][:n_users]
+            + state['pts_clicks'][:n_users] + state['pts_invite_task'][:n_users]
+        )
+        state['campaign_tasks_complete'][:n_users] = _campaign_tasks_ready_mask(
+            n_users, config,
+            state['task_trailer_done'], state['task_teaser_done'],
+            state['task_promo_done'], state['invite_task_completed'],
+        )
+        cdf = pd.DataFrame({
+            'user_id': active_users,
+            'segment': [SEG_NAMES[int(s)] for s in seg_a[active_users]],
+            'seg_id': seg_a[active_users].astype(int),
+            'persona': [PERSONA_NAMES[int(p)] for p in persona_a[active_users]],
+            'is_gamer': gamer_a[active_users],
+            'join_day': join_a[active_users].astype(int),
+            'generation': gen_a[active_users].astype(int),
+            'inactive_days': inactive_days_a[active_users].astype(int),
+            'tier': tier_a[active_users].astype(int),
+            'pts_burned_tier': pts_burned_tier_a[active_users].astype(float),
+            'total_pts': total_pts[active_users].astype(float),
+            'pts_login': pts_login_a[active_users].astype(float),
+            'pts_streak': pts_streak_a[active_users].astype(float),
+            'pts_push': pts_push_a[active_users].astype(float),
+            'pts_ref': pts_ref_a[active_users].astype(float),
+            'pts_quiz': pts_quiz_a[active_users].astype(float),
+            'pts_trailer': state['pts_trailer'][active_users].astype(float),
+            'pts_teaser': state['pts_teaser'][active_users].astype(float),
+            'pts_promo': state['pts_promo'][active_users].astype(float),
+            'pts_share': state['pts_share'][active_users].astype(float),
+            'pts_clicks': state['pts_clicks'][active_users].astype(float),
+            'pts_invite_task': state['pts_invite_task'][active_users].astype(float),
+            'invite_task_completed': state['invite_task_completed'][active_users],
+            'task_trailer_done': state['task_trailer_done'][active_users],
+            'task_teaser_done': state['task_teaser_done'][active_users],
+            'task_promo_done': state['task_promo_done'][active_users],
+            'task_share_done': state['task_share_done'][active_users],
+            'task_clicks_done': state['task_clicks_done'][active_users],
+            'campaign_tasks_complete': state['campaign_tasks_complete'][active_users],
+            'successful_referrals': successful_referrals_a[active_users].astype(int),
+            'campaign_id': campaign.campaign_id,
+            'campaign_name': campaign.movie_name,
+            'campaign_start_day': campaign.start_day + 1,
+            'campaign_end_day': campaign.start_day + campaign.duration_days,
+            'campaign_task_points': c_total[active_users].astype(float),
+        })
+        campaign_user_frames.append(cdf)
+
+        tp_work = total_pts[:n_users].copy().astype(np.float64)
+        ready = state['campaign_tasks_complete'][:n_users]
+        raffle_rows = []
+        for prize in PRIZES:
+            pid = prize['id']
+            thresh = thresholds[pid]
+            n_win = n_winners[pid]
+            pts_elig_mask = tp_work >= thresh
+            elig_mask = pts_elig_mask & ready
+            elig_idx = np.where(elig_mask)[0]
+            n_elig = int(len(elig_idx))
+            if n_elig == 0:
+                tickets = np.array([])
+                gini_val = 0.0
+                total_tix = 0
+                act_winners = []
+            else:
+                tickets = np.floor(tp_work[elig_idx] / thresh).astype(np.float64)
+                gini_val = gini_coefficient(tickets)
+                total_tix = int(tickets.sum())
+                n_draw = min(n_win, n_elig)
+                probs = tickets / tickets.sum() if tickets.sum() > 0 else np.ones(n_elig) / n_elig
+                winners_local = rng.choice(n_elig, size=n_draw, replace=False, p=probs)
+                act_winners = elig_idx[winners_local].tolist()
+                for wi in act_winners:
+                    tp_work[wi] = max(0.0, tp_work[wi] - thresh)
+            elig_pct = n_elig / max(n_users, 1) * 100
+            med_pts = float(np.median(total_pts[:n_users][total_pts[:n_users] > 0])) if (total_pts[:n_users] > 0).any() else 1.0
+            avg_day = med_pts / max(campaign.duration_days, 1)
+            days_est = thresh / avg_day if avg_day > 0 else 999
+            elig_score = min(100.0, elig_pct * 2.0)
+            gini_score = 100.0 * (1.0 - gini_val)
+            raffle_rows.append({
+                'prize': prize['label'],
+                'prize_id': pid,
+                'tier': prize['tier'],
+                'threshold': thresh,
+                'n_winners': n_win,
+                'n_eligible': n_elig,
+                'n_pts_eligible': int(pts_elig_mask.sum()),
+                'n_blocked_by_tasks': max(int(pts_elig_mask.sum()) - n_elig, 0),
+                'eligible_pct': round(elig_pct, 1),
+                'total_tickets': total_tix,
+                'gini': round(gini_val, 3),
+                'fairness_score': round(0.5 * elig_score + 0.5 * gini_score, 1),
+                'days_to_reach': round(days_est, 1),
+                'n_actual_winners': min(n_win, n_elig),
+                'campaign_id': campaign.campaign_id,
+                'campaign_name': campaign.movie_name,
+            })
+        raffle_frames.append(pd.DataFrame(raffle_rows))
+
+        task_counts = cdf[['task_trailer_done', 'task_teaser_done', 'task_promo_done', 'invite_task_completed']].astype(bool).sum(axis=1)
+        task_dist = task_counts.value_counts().reindex(range(5), fill_value=0)
+        complete = int(cdf['campaign_tasks_complete'].sum())
+        campaign_summaries.append({
+            'campaign_id': campaign.campaign_id,
+            'campaign_name': campaign.movie_name,
+            'start_day': campaign.start_day + 1,
+            'end_day': campaign.start_day + campaign.duration_days,
+            'total_users': int(len(active_users)),
+            'seed_users': config.seed_users,
+            'referred_users': max(int(len(active_users) - config.seed_users), 0),
+            'k_factor': round(max(int(len(active_users) - config.seed_users), 0) / max(config.seed_users, 1), 3),
+            'total_points': float(c_total[active_users].sum()),
+            'completed_all_tasks': complete,
+            'completed_all_tasks_pct': round(complete / max(len(active_users), 1) * 100, 1),
+            **{f'completed_{i}_primary_tasks': int(task_dist.loc[i]) for i in range(5)},
+        })
+
+    campaign_users_df = pd.concat(campaign_user_frames, ignore_index=True)
+    users_df = _aggregate_portfolio_users(campaign_users_df)
+    daily_df = pd.DataFrame(daily_records)
+    daily_df['cum_pts'] = daily_df['pts_awarded'].cumsum()
+    daily_df['cum_users'] = daily_df['total_users']
+    raffle_df = pd.concat(raffle_frames, ignore_index=True)
+    ref_arr = referrer_a[:n_users].astype('float64')
+    ref_arr[ref_arr == -1] = np.nan
+    referrer_series = pd.Series(ref_arr, index=np.arange(n_users), name='referrer_id')
+
+    ref_gen_df = users_df.groupby('generation').agg(
+        count=('user_id', 'count'),
+        avg_pts=('total_pts', 'mean'),
+        median_pts=('total_pts', 'median'),
+    ).reset_index()
+    ref_gen_by_campaign_df = campaign_users_df.groupby(['campaign_id', 'generation']).agg(
+        count=('user_id', 'count'),
+        avg_pts=('total_pts', 'mean'),
+        median_pts=('total_pts', 'median'),
+    ).reset_index()
+    k_factor = round(total_referrals / max(config.seed_users, 1), 3)
+    fairness = {
+        'avg_fairness_score': round(float(raffle_df['fairness_score'].mean()), 1),
+        'worst_prize': raffle_df.loc[raffle_df['fairness_score'].idxmin(), 'prize'],
+        'best_prize': raffle_df.loc[raffle_df['fairness_score'].idxmax(), 'prize'],
+        'new_user_lb_pct': _new_user_lb_pct(weekly_lb),
+        'total_referrals': total_referrals,
+        'k_factor': k_factor,
+        'gini_overall': round(gini_coefficient(users_df['total_pts'].to_numpy(dtype=np.float64)), 3),
+        'pct_any_eligible': round(
+            (users_df['total_pts'] >= min(config.prize_thresholds().values())).sum()
+            / max(len(users_df), 1) * 100,
+            1,
+        ),
+    }
+    portfolio_config = SimConfig(**{
+        **vars(config),
+        'campaign_days': horizon_days,
+        'seed_users': config.seed_users,
+    })
+    return dict(
+        users_df=users_df,
+        campaign_users_df=campaign_users_df,
+        daily_df=daily_df,
+        raffle_df=raffle_df,
+        weekly_lb=weekly_lb,
+        monthly_lb=monthly_lb,
+        alltime_lb=_portfolio_leaderboard(users_df, horizon_days),
+        fairness=fairness,
+        ref_gen_df=ref_gen_df,
+        ref_gen_by_campaign_df=ref_gen_by_campaign_df,
+        events_df=pd.DataFrame(event_rows),
+        referrer_series=referrer_series,
+        config=portfolio_config,
+        n_total=int(n_users),
         k_factor=k_factor,
         campaigns_df=pd.DataFrame(campaign_summaries),
         is_portfolio=True,

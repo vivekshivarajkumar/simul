@@ -56,6 +56,10 @@ pts_trailer       = sb['pts_trailer']
 pts_teaser        = sb['pts_teaser']
 pts_promo         = sb['pts_promo']
 pts_share         = sb['pts_share']
+trailer_completion_rate = sb['trailer_completion_rate']
+teaser_completion_rate  = sb['teaser_completion_rate']
+promo_completion_rate   = sb['promo_completion_rate']
+invite_task_completion_rate = sb['invite_task_completion_rate']
 pts_referral      = sb['pts_referral']
 pts_s7            = sb['pts_s7']
 pts_s15           = sb['pts_s15']
@@ -96,6 +100,7 @@ tier_upgrade_rate = sb['tier_upgrade_rate']
 quiz_per_day      = sb['quiz_per_day']
 quiz_part_rate    = sb['quiz_part_rate']
 quiz_q_pts        = sb['quiz_q_pts']
+engagement_decay_enabled = sb['engagement_decay_enabled']
 # ── Build config ──────────────────────────────────────────────
 cfg = SimConfig(
     seed_users=seed_users, campaign_days=campaign_days,
@@ -105,6 +110,10 @@ cfg = SimConfig(
     pts_watch_trailer=pts_trailer, pts_watch_teaser=pts_teaser,
     pts_watch_promo=pts_promo,
     pts_share_content=pts_share, pts_referral_each=pts_referral,
+    trailer_completion_rate=trailer_completion_rate,
+    teaser_completion_rate=teaser_completion_rate,
+    promo_completion_rate=promo_completion_rate,
+    invite_task_completion_rate=invite_task_completion_rate,
     pts_streak_7=pts_s7, pts_streak_15=pts_s15, pts_streak_30=pts_s30,
     pts_click_trailer=pts_click_tr, pts_click_teaser=pts_click_ts,
     pts_click_poster=pts_click_po, pts_click_promo=pts_click_pr,
@@ -127,6 +136,7 @@ cfg = SimConfig(
     quiz_per_day=quiz_per_day,
     quiz_participation_rate=quiz_part_rate,
     quiz_question_pts=quiz_q_pts,
+    engagement_decay_enabled=engagement_decay_enabled,
     scenario_params_override=custom_sp,
 )
 

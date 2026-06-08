@@ -144,7 +144,7 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
 
         # Clicks on shared links
         if row['pts_clicks'] > 0:
-            n_cl = max(1, round(float(row['pts_clicks']) / 34.25))
+            n_cl = min(100, max(1, round(float(row['pts_clicks']) / 34.25)))
             evs_today.append(dict(
                 icon='👆',
                 action=f'~{n_cl:,} Click{"s" if n_cl > 1 else ""} on Your Shared Link',

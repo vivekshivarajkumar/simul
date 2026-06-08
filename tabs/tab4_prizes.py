@@ -109,22 +109,39 @@ def render_tab4(tab, res, cfg, helpers):
         </div>
         """, unsafe_allow_html=True)
 
-        sw_cols = st.columns(len(raffle_df))
-        for i, row in raffle_df.iterrows():
-            thresh = row['threshold']
-            n_win  = row['n_actual_winners']
-            n_elig = row['n_eligible']
-            n_lose = n_elig - n_win
-            with sw_cols[i % len(sw_cols)]:
-                st.markdown(
-                    f"<div style='background:rgba(99,129,255,.06);border-radius:8px;"
-                    f"padding:10px;text-align:center;margin-bottom:8px'>"
-                    f"<div style='font-size:.68rem;color:#8a96b0'>{row['prize']}</div>"
-                    f"<div style='color:#10d9a0;font-weight:700'>{n_win:,} win</div>"
-                    f"<div style='color:#6381ff;font-size:.75rem'>{n_lose:,} keep pts</div>"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
+        sw_df = raffle_df.copy()
+        sw_df['n_keep_points'] = (sw_df['n_eligible'] - sw_df['n_actual_winners']).clip(lower=0)
+        group_col = 'campaign_name' if 'campaign_name' in sw_df.columns else None
+        if group_col:
+            summary = sw_df.groupby(group_col).agg(
+                eligible_users=('n_eligible', 'sum'),
+                winners=('n_actual_winners', 'sum'),
+                keep_points=('n_keep_points', 'sum'),
+            ).reset_index()
+            summary['Winner %'] = (
+                summary['winners'] / summary['eligible_users'].clip(lower=1) * 100
+            ).round(1)
+            summary = summary.rename(columns={
+                'campaign_name': 'Movie Campaign',
+                'eligible_users': 'Eligible Entries',
+                'winners': 'Winners',
+                'keep_points': 'Keep Points',
+            })
+            for col in ['Eligible Entries', 'Winners', 'Keep Points']:
+                summary[col] = summary[col].apply(lambda value: f"{int(value):,}")
+            summary['Winner %'] = summary['Winner %'].apply(lambda value: f"{value:.1f}%")
+            st.dataframe(summary, use_container_width=True, hide_index=True)
+            st.caption("Compact view: totals across all prizes in each movie campaign.")
+        else:
+            summary = sw_df[['prize', 'n_eligible', 'n_actual_winners', 'n_keep_points']].rename(columns={
+                'prize': 'Prize',
+                'n_eligible': 'Eligible Entries',
+                'n_actual_winners': 'Winners',
+                'n_keep_points': 'Keep Points',
+            })
+            for col in ['Eligible Entries', 'Winners', 'Keep Points']:
+                summary[col] = summary[col].apply(lambda value: f"{int(value):,}")
+            st.dataframe(summary, use_container_width=True, hide_index=True)
 
         # Sensitivity: what if we lower the shooting spot threshold?
         st.subheader("🔧 Threshold Sensitivity — Shooting Spot Visit")

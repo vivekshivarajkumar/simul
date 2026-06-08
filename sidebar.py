@@ -152,6 +152,17 @@ def render_sidebar() -> dict:
             })
             st.dataframe(comp, use_container_width=True, hide_index=True)
 
+        with st.expander("📉 Engagement Decay", expanded=False):
+            engagement_decay_enabled = st.checkbox(
+                "Enable engagement decay / reactivation",
+                value=True,
+                help="Users decay by one segment after 7, 14, and 30 inactive days. Strong activity moves them up one segment.",
+            )
+            st.caption(
+                "Segments can now change over time: Super Fan → Engaged → Casual → Passive → Dormant "
+                "when inactive, and the reverse when users show strong activity."
+            )
+
         with st.expander("🌐 Global Tasks"):
             st.caption("App-wide actions — not tied to a specific movie campaign.")
             pts_push       = st.slider("Push Notification (one-time)", 0, 500, 50, 10)
@@ -167,6 +178,18 @@ def render_sidebar() -> dict:
             pts_teaser     = st.slider("Watch Teaser",                 50, 1000, 250, 25)
             pts_promo      = st.slider("Watch Promo",                    50, 1000, 250, 25)
             pts_share      = st.slider("Share Content (per share)",    5, 200, 30, 5)
+
+        with st.expander("✅ Primary Task Completion Rates"):
+            st.caption(
+                "Direct assumptions for how many users complete each primary campaign task by the end of a movie campaign."
+            )
+            cr1, cr2 = st.columns(2)
+            with cr1:
+                trailer_completion_rate = st.slider("Trailer completion (%)", 0, 100, 55, 5) / 100
+                teaser_completion_rate  = st.slider("Teaser completion (%)",  0, 100, 50, 5) / 100
+            with cr2:
+                promo_completion_rate   = st.slider("Promo completion (%)",   0, 100, 45, 5) / 100
+                invite_task_completion_rate = st.slider("Invite task completion (%)", 0, 100, 85, 5) / 100
 
         with st.expander("🌀 Streak Bonuses (Global)"):
             pts_s7  = st.slider("7-Day Streak Bonus",   0, 5_000, 500, 100)
@@ -274,7 +297,10 @@ def render_sidebar() -> dict:
 
         with st.expander("🎮 Gamer / Abuse Settings"):
             gamer_pct  = st.slider("% of Users Gaming the System", 0, 20, 2, 1) / 100
-            gamer_mult = st.slider("Click Multiplier for Gamers",  1, 50, 10, 1)
+            gamer_mult = st.slider(
+                "Click Multiplier for Gamers", 1, 50, 10, 1,
+                help="Applied before the hard cap of 100 clicks per shared link.",
+            )
 
         with st.expander("🥈 Loyalty Tier System"):
             st.caption(
@@ -320,6 +346,10 @@ def render_sidebar() -> dict:
         pts_teaser=pts_teaser,
         pts_promo=pts_promo,
         pts_share=pts_share,
+        trailer_completion_rate=trailer_completion_rate,
+        teaser_completion_rate=teaser_completion_rate,
+        promo_completion_rate=promo_completion_rate,
+        invite_task_completion_rate=invite_task_completion_rate,
         pts_referral=pts_referral,
         pts_s7=pts_s7,
         pts_s15=pts_s15,
@@ -360,4 +390,5 @@ def render_sidebar() -> dict:
         quiz_per_day=quiz_per_day,
         quiz_part_rate=quiz_part_rate,
         quiz_q_pts=tuple(quiz_q_pts),
+        engagement_decay_enabled=engagement_decay_enabled,
     )
