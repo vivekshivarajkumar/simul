@@ -270,7 +270,9 @@ def rgba(hex_color: str, alpha: float = 0.8) -> str:
 
 
 def fmt_n(v) -> str:
-    """Format a large number as K / M shorthand."""
+    """Format a large number as K / M / B shorthand."""
+    if v >= 1_000_000_000:
+        return f"{v / 1_000_000_000:.1f}B"
     if v >= 1_000_000:
         return f"{v / 1_000_000:.1f}M"
     if v >= 1_000:

@@ -7,7 +7,7 @@ import numpy as np
 import streamlit as st
 import plotly.graph_objects as go
 
-from simulation import TIER_COLORS, lorenz_curve
+from simulation import MAX_RAFFLE_TICKETS_PER_PRIZE, TIER_COLORS, lorenz_curve
 
 
 def render_tab4(tab, res, cfg, helpers):
@@ -25,7 +25,8 @@ def render_tab4(tab, res, cfg, helpers):
         st.subheader("🎟️ Prize Funnel — Eligibility & Fairness Analysis")
         st.caption(
             "Raffle eligibility requires both enough points **and** completing the primary campaign tasks "
-            "(trailer, teaser, promo, movie invite task). Sharing and clicks still earn points but do not block entry."
+            "(trailer, teaser, promo, movie invite task). Sharing and clicks still earn points but do not block entry. "
+            f"Each user can enter up to **{MAX_RAFFLE_TICKETS_PER_PRIZE} tickets** per prize raffle."
         )
 
         # Eligibility funnel
@@ -87,7 +88,7 @@ def render_tab4(tab, res, cfg, helpers):
                 elig_mask &= users_df['campaign_tasks_complete']
             elig_pts  = users_df.loc[elig_mask, 'total_pts'].values
             if len(elig_pts) > 0:
-                tickets  = np.floor(elig_pts / thresh)
+                tickets  = np.minimum(np.floor(elig_pts / thresh), MAX_RAFFLE_TICKETS_PER_PRIZE)
                 x_lor, y_lor = lorenz_curve(tickets)
                 fig2.add_trace(go.Scatter(
                     x=x_lor, y=y_lor, mode='lines',

@@ -16,6 +16,7 @@ import sqlite3
 import pandas as pd
 from pathlib import Path
 from datetime import datetime
+from simulation import MAX_RAFFLE_TICKETS_PER_PRIZE
 
 DEFAULT_DB = str(Path(__file__).parent / "campaign.db")
 
@@ -248,7 +249,7 @@ def save_run(
             elig_mask &= udf['campaign_tasks_complete']
         elig   = udf[elig_mask][['user_id', 'total_pts']].copy()
         if len(elig) > 0:
-            elig['tickets'] = (elig['total_pts'] // thresh).astype(int)
+            elig['tickets'] = (elig['total_pts'] // thresh).clip(upper=MAX_RAFFLE_TICKETS_PER_PRIZE).astype(int)
             winners_set = set(row.get('actual_winners_list', []))
             for _, eu in elig.iterrows():
                 uid = int(eu['user_id'])

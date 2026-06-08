@@ -71,23 +71,6 @@ def render_tab1(tab, res, cfg, helpers):
                 hide_index=True,
             )
 
-            task_cols = [f'completed_{i}_primary_tasks' for i in range(5)]
-            if all(col in campaigns_df.columns for col in task_cols):
-                st.subheader("✅ Primary Campaign Task Completion")
-                task_df = campaigns_df[['campaign_name', 'total_users', 'completed_all_tasks_pct', *task_cols]].copy()
-                for col in ['total_users', *task_cols]:
-                    task_df[col] = task_df[col].apply(lambda value: f"{int(value):,}")
-                task_df['completed_all_tasks_pct'] = task_df['completed_all_tasks_pct'].apply(lambda value: f"{float(value):.1f}%")
-                task_df = task_df.rename(columns={
-                    'campaign_name': 'Movie Campaign',
-                    'total_users': 'Campaign Users',
-                    'completed_all_tasks_pct': 'All 4 %',
-                    **{f'completed_{i}_primary_tasks': f'{i} Primary' for i in range(5)},
-                })
-                st.dataframe(task_df, use_container_width=True, hide_index=True)
-                st.caption(
-                    "Buckets are exact counts: 0 Primary means no primary tasks done; 4 Primary means all four done. Primary tasks are trailer, teaser, promo, and movie invite task."
-                )
             st.divider()
 
         # KPI row
@@ -175,19 +158,32 @@ def render_tab1(tab, res, cfg, helpers):
               </div>
             </div>"""
 
-        display_df = raffle_df
         if 'campaign_name' in raffle_df.columns and raffle_df['campaign_name'].nunique() > 1:
-            display_df = raffle_df.sort_values('campaign_name', kind='stable')
-        rows       = list(display_df.iterrows())
-        mid        = (len(rows) + 1) // 2
-        left_html  = "".join(_prize_card(r) for _, r in rows[:mid])
-        right_html = "".join(_prize_card(r) for _, r in rows[mid:])
-
-        pc_left, pc_right = st.columns(2)
-        with pc_left:
-            st.markdown(left_html, unsafe_allow_html=True)
-        with pc_right:
-            st.markdown(right_html, unsafe_allow_html=True)
+            for campaign_name, group_df in raffle_df.groupby('campaign_name', sort=False):
+                st.markdown(
+                    f"<div style='font-size:.90rem;font-weight:700;color:#E2E8F0;"
+                    f"margin:12px 0 6px'>{campaign_name}</div>",
+                    unsafe_allow_html=True,
+                )
+                rows = list(group_df.iterrows())
+                mid = (len(rows) + 1) // 2
+                left_html = "".join(_prize_card(r) for _, r in rows[:mid])
+                right_html = "".join(_prize_card(r) for _, r in rows[mid:])
+                pc_left, pc_right = st.columns(2)
+                with pc_left:
+                    st.markdown(left_html, unsafe_allow_html=True)
+                with pc_right:
+                    st.markdown(right_html, unsafe_allow_html=True)
+        else:
+            rows = list(raffle_df.iterrows())
+            mid = (len(rows) + 1) // 2
+            left_html = "".join(_prize_card(r) for _, r in rows[:mid])
+            right_html = "".join(_prize_card(r) for _, r in rows[mid:])
+            pc_left, pc_right = st.columns(2)
+            with pc_left:
+                st.markdown(left_html, unsafe_allow_html=True)
+            with pc_right:
+                st.markdown(right_html, unsafe_allow_html=True)
 
         st.divider()
 

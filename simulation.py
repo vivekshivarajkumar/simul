@@ -89,6 +89,7 @@ SCENARIO_PARAMS = {
 
 TIER_COLORS    = {'bronze': '#cd7f32', 'silver': '#b0b8c1', 'gold': '#f59e0b', 'platinum': '#c084fc'}
 MAX_CLICKS_PER_SHARE = 100
+MAX_RAFFLE_TICKETS_PER_PRIZE = 5
 
 
 def _apply_engagement_transitions(
@@ -797,7 +798,10 @@ def simulate(config: SimConfig):
             act_winners = []
             total_tix = 0
         else:
-            tickets   = np.floor(tp_work[elig_idx] / thresh).astype(np.float64)
+            tickets   = np.minimum(
+                np.floor(tp_work[elig_idx] / thresh),
+                MAX_RAFFLE_TICKETS_PER_PRIZE,
+            ).astype(np.float64)
             gini_val  = gini_coefficient(tickets)
             total_tix = int(tickets.sum())
 
@@ -1604,7 +1608,10 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 total_tix = 0
                 act_winners = []
             else:
-                tickets = np.floor(tp_work[elig_idx] / thresh).astype(np.float64)
+                tickets = np.minimum(
+                    np.floor(tp_work[elig_idx] / thresh),
+                    MAX_RAFFLE_TICKETS_PER_PRIZE,
+                ).astype(np.float64)
                 gini_val = gini_coefficient(tickets)
                 total_tix = int(tickets.sum())
                 n_draw = min(n_win, n_elig)
