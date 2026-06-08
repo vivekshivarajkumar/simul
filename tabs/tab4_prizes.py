@@ -43,18 +43,28 @@ def render_tab4(tab, res, cfg, helpers):
 
         # Fairness scorecard table
         st.subheader("📋 Fairness Scorecard — Every Prize")
+        raffle_df = raffle_df.sort_values(
+            [col for col in ['campaign_name', 'prize_day'] if col in raffle_df.columns],
+            kind='stable',
+        ) if 'prize_day' in raffle_df.columns else raffle_df
         score_cols = ['prize', 'threshold', 'n_winners', 'n_eligible', 'eligible_pct',
                       'total_tickets', 'gini', 'fairness_score', 'days_to_reach']
+        if 'prize_day' in raffle_df.columns:
+            score_cols.insert(1, 'prize_day')
         if 'n_blocked_by_tasks' in raffle_df.columns:
             score_cols.insert(4, 'n_blocked_by_tasks')
         disp = raffle_df[score_cols].copy()
         col_names = ['Prize', 'Threshold (pts)', 'Winners', 'Eligible Users', 'Eligible %',
                      'Total Tickets', 'Gini', 'Fairness Score', 'Est. Days to Reach']
+        if 'prize_day' in raffle_df.columns:
+            col_names.insert(1, 'Draw Day')
         if 'n_blocked_by_tasks' in raffle_df.columns:
             col_names.insert(4, 'Blocked (pts only)')
         disp.columns = col_names
         disp['Fairness Score']   = disp['Fairness Score'].apply(fairness_badge)
         disp['Threshold (pts)']  = disp['Threshold (pts)'].apply(lambda v: f"{v:,}")
+        if 'Draw Day' in disp.columns:
+            disp['Draw Day'] = disp['Draw Day'].apply(lambda v: f"Day {int(v)}")
         disp['Eligible Users']   = disp['Eligible Users'].apply(lambda v: f"{v:,}")
         if 'Blocked (pts only)' in disp.columns:
             disp['Blocked (pts only)'] = disp['Blocked (pts only)'].apply(lambda v: f"{int(v):,}")

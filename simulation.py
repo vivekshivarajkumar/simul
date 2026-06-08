@@ -22,15 +22,15 @@ PERSONA_SHARES = np.array([0.60, 0.30, 0.10])
 PERSONA_RANGES = [(5, 20), (20, 100), (100, 500)]
 
 PRIZES = [
-    {'id': 'shooting_spot',     'label': '🎬 Shooting Spot Visit',        'tier': 'platinum'},
-    {'id': 'audio_launch',      'label': '🎤 Audio Launch',                'tier': 'gold'},
-    {'id': 'meet_greet',        'label': '🤝 Meet & Greet with Actors',    'tier': 'gold'},
-    {'id': 'premiere',          'label': '🎭 Exclusive Premiere Show',     'tier': 'gold'},
-    {'id': 'private_screening', 'label': '🎬 Private Screening',           'tier': 'silver'},
-    {'id': 'success_party',     'label': '🥂 Success Party',               'tier': 'silver'},
-    {'id': 'ask_crew',          'label': '🎙️ Ask the Crew',                'tier': 'bronze'},
+    {'id': 'ask_crew',          'label': '🎙️ Ask the Crew',                'tier': 'bronze', 'day': 10},
     {'id': 'tshirt',            'label': '👕 T-Shirt (Round 1 · Day 30)',  'tier': 'bronze', 'day': 30},
+    {'id': 'private_screening', 'label': '🎬 Private Screening',           'tier': 'silver', 'day': 40},
+    {'id': 'success_party',     'label': '🥂 Success Party',               'tier': 'silver', 'day': 50},
     {'id': 'hoodie',            'label': '🧥 Hoodie (Round 2 · Day 60)',   'tier': 'silver', 'day': 60},
+    {'id': 'meet_greet',        'label': '🤝 Meet & Greet with Actors',    'tier': 'gold', 'day': 70},
+    {'id': 'audio_launch',      'label': '🎤 Audio Launch',                'tier': 'gold', 'day': 75},
+    {'id': 'premiere',          'label': '🎭 Exclusive Premiere Show',     'tier': 'gold', 'day': 80},
+    {'id': 'shooting_spot',     'label': '🎬 Shooting Spot Visit',        'tier': 'platinum', 'day': 85},
     {'id': 'signed_box',        'label': '📦 Signed Merch Box (R3 · Day 90)', 'tier': 'platinum', 'day': 90},
 ]
 
@@ -90,6 +90,11 @@ SCENARIO_PARAMS = {
 TIER_COLORS    = {'bronze': '#cd7f32', 'silver': '#b0b8c1', 'gold': '#f59e0b', 'platinum': '#c084fc'}
 MAX_CLICKS_PER_SHARE = 100
 MAX_RAFFLE_TICKETS_PER_PRIZE = 5
+
+
+def _prize_day(prize: dict, campaign_days: int) -> int:
+    """Campaign day when a prize raffle is drawn."""
+    return int(np.clip(prize.get('day', campaign_days), 1, max(campaign_days, 1)))
 
 
 def _apply_engagement_transitions(
@@ -428,6 +433,9 @@ def simulate(config: SimConfig):
     weekly_lb     = []
     monthly_lb    = []
     total_referrals = 0
+    prize_days = { _prize_day(prize, D) for prize in PRIZES }
+    prize_point_snapshots = {}
+    prize_ready_snapshots = {}
 
     # ── Day loop ──────────────────────────────────────────────
     for day in range(D):
@@ -679,6 +687,14 @@ def simulate(config: SimConfig):
             ev_tier_after.extend(tier_a[ei].tolist())
             ev_pts_burned_day.extend(pts_burned_tier_a[ei].tolist())
 
+        if (day + 1) in prize_days:
+            prize_point_snapshots[day + 1] = total_pts[:N].copy().astype(np.float64)
+            prize_ready_snapshots[day + 1] = _campaign_tasks_ready_mask(
+                N, config,
+                task_trailer_done, task_teaser_done, task_promo_done,
+                invite_task_done,
+            )
+
         # Daily aggregate record
         daily_records.append({
             'day':         day + 1,
@@ -777,17 +793,22 @@ def simulate(config: SimConfig):
     # ── Raffle simulation (Stake & Win) ───────────────────────
     thresholds = config.prize_thresholds()
     n_winners  = config.prize_winners()
-    tp_work    = total_pts[:N].copy().astype(np.float64)   # working copy
+    raffle_spent = np.zeros(N, dtype=np.float64)
     raffle_rows = []
 
-    for prize in PRIZES:
+    for prize in sorted(PRIZES, key=lambda p: _prize_day(p, D)):
         pid    = prize['id']
         label  = prize['label']
         thresh = thresholds[pid]
         n_win  = n_winners[pid]
+        prize_day = _prize_day(prize, D)
+        tp_at_draw = prize_point_snapshots.get(prize_day, total_pts[:N].copy().astype(np.float64))
+        ready_at_draw = prize_ready_snapshots.get(prize_day, campaign_tasks_ready[:len(tp_at_draw)])
+        n_draw_users = len(tp_at_draw)
+        tp_work = np.maximum(0.0, tp_at_draw - raffle_spent[:n_draw_users])
 
         pts_elig_mask = tp_work >= thresh
-        elig_mask     = pts_elig_mask & campaign_tasks_ready
+        elig_mask     = pts_elig_mask & ready_at_draw
         elig_idx      = np.where(elig_mask)[0]
         n_elig        = len(elig_idx)
         n_pts_elig    = int(pts_elig_mask.sum())
@@ -813,9 +834,9 @@ def simulate(config: SimConfig):
 
             # Deduct threshold from winners (keep excess)
             for wi in act_winners:
-                tp_work[wi] = max(0.0, tp_work[wi] - thresh)
+                raffle_spent[wi] += thresh
 
-        elig_pct = n_elig / N * 100
+        elig_pct = n_elig / max(n_draw_users, 1) * 100
         med_pts  = float(np.median(total_pts[:N][total_pts[:N] > 0])) if (total_pts[:N] > 0).any() else 1.0
         avg_day  = med_pts / D
         days_est = thresh / avg_day if avg_day > 0 else 999
@@ -828,6 +849,7 @@ def simulate(config: SimConfig):
             'prize':          label,
             'prize_id':       pid,
             'tier':           prize['tier'],
+            'prize_day':      prize_day,
             'threshold':      thresh,
             'n_winners':      n_win,
             'n_eligible':     n_elig,
@@ -839,6 +861,7 @@ def simulate(config: SimConfig):
             'fairness_score': round(fair_score, 1),
             'days_to_reach':  round(days_est, 1),
             'n_actual_winners': min(n_win, n_elig),
+            'actual_winners_list': act_winners,
         })
 
     raffle_df = pd.DataFrame(raffle_rows)
@@ -1262,6 +1285,8 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             campaign_tasks_complete=np.zeros(max_users, dtype=bool),
             weekly_lb=[],
             monthly_lb=[],
+            prize_point_snapshots={},
+            prize_ready_snapshots={},
         )
 
     click_wts = np.array([0.40, 0.30, 0.15, 0.15])
@@ -1500,6 +1525,22 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             total_pts[:n_users] -= gp * tc_p
             pts_burned_tier_a[:n_users] += gp * tc_p
 
+            for state in campaign_state.values():
+                campaign = state['campaign']
+                local_draw_day = day - campaign.start_day + 1
+                if not (1 <= local_draw_day <= campaign.duration_days):
+                    continue
+                prize_days = {_prize_day(prize, campaign.duration_days) for prize in PRIZES}
+                if local_draw_day not in prize_days:
+                    continue
+                state['campaign_tasks_complete'][:n_users] = _campaign_tasks_ready_mask(
+                    n_users, config,
+                    state['task_trailer_done'], state['task_teaser_done'],
+                    state['task_promo_done'], state['invite_task_completed'],
+                )
+                state['prize_point_snapshots'][local_draw_day] = total_pts[:n_users].copy().astype(np.float64)
+                state['prize_ready_snapshots'][local_draw_day] = state['campaign_tasks_complete'][:n_users].copy()
+
         daily_records.append({
             'day': day + 1,
             'new_users': day_new_users,
@@ -1591,13 +1632,23 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         })
         campaign_user_frames.append(cdf)
 
-        tp_work = total_pts[:n_users].copy().astype(np.float64)
-        ready = state['campaign_tasks_complete'][:n_users]
+        raffle_spent = np.zeros(n_users, dtype=np.float64)
         raffle_rows = []
-        for prize in PRIZES:
+        for prize in sorted(PRIZES, key=lambda p: _prize_day(p, campaign.duration_days)):
             pid = prize['id']
             thresh = thresholds[pid]
             n_win = n_winners[pid]
+            prize_day = _prize_day(prize, campaign.duration_days)
+            tp_at_draw = state['prize_point_snapshots'].get(
+                prize_day,
+                total_pts[:n_users].copy().astype(np.float64),
+            )
+            ready = state['prize_ready_snapshots'].get(
+                prize_day,
+                state['campaign_tasks_complete'][:len(tp_at_draw)],
+            )
+            n_draw_users = len(tp_at_draw)
+            tp_work = np.maximum(0.0, tp_at_draw - raffle_spent[:n_draw_users])
             pts_elig_mask = tp_work >= thresh
             elig_mask = pts_elig_mask & ready
             elig_idx = np.where(elig_mask)[0]
@@ -1619,8 +1670,8 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 winners_local = rng.choice(n_elig, size=n_draw, replace=False, p=probs)
                 act_winners = elig_idx[winners_local].tolist()
                 for wi in act_winners:
-                    tp_work[wi] = max(0.0, tp_work[wi] - thresh)
-            elig_pct = n_elig / max(n_users, 1) * 100
+                    raffle_spent[wi] += thresh
+            elig_pct = n_elig / max(n_draw_users, 1) * 100
             med_pts = float(np.median(total_pts[:n_users][total_pts[:n_users] > 0])) if (total_pts[:n_users] > 0).any() else 1.0
             avg_day = med_pts / max(campaign.duration_days, 1)
             days_est = thresh / avg_day if avg_day > 0 else 999
@@ -1630,6 +1681,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 'prize': prize['label'],
                 'prize_id': pid,
                 'tier': prize['tier'],
+                'prize_day': prize_day,
                 'threshold': thresh,
                 'n_winners': n_win,
                 'n_eligible': n_elig,
@@ -1643,6 +1695,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 'n_actual_winners': min(n_win, n_elig),
                 'campaign_id': campaign.campaign_id,
                 'campaign_name': campaign.movie_name,
+                'actual_winners_list': act_winners,
             })
         raffle_frames.append(pd.DataFrame(raffle_rows))
 

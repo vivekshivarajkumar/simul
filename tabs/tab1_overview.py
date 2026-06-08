@@ -109,81 +109,43 @@ def render_tab1(tab, res, cfg, helpers):
             unsafe_allow_html=True,
         )
 
-        def _prize_card(row):
+        def _health_status(row):
             n_elig  = int(row['n_eligible'])
             n_seats = int(row['n_winners'])
             pct     = row['eligible_pct']
-            thresh  = int(row['threshold'])
-            prize   = row['prize']
             ratio   = n_elig / max(n_seats, 1)
             if pct < 2:
-                sc, sb, st_txt = "#DC2626", "#1F0A0A", "Very few qualify"
+                return "Very few qualify", ratio
             elif ratio > 20:
-                sc, sb, st_txt = "#B45309", "#1A120A", f"Oversubscribed {ratio:.0f}×"
+                return f"Oversubscribed {ratio:.0f}x", ratio
             elif ratio > 5:
-                sc, sb, st_txt = "#0284C7", "#0A1520", f"Competitive {ratio:.0f}×"
-            else:
-                sc, sb, st_txt = "#16A34A", "#0A1A0F", "Accessible"
-            campaign = row['campaign_name'] if 'campaign_name' in row.index else None
-            campaign_tag = ""
-            if campaign:
-                campaign_tag = (
-                    f"<span style='background:#0F1724;border:1px solid #2D3F5C;"
-                    f"color:#7DD3FC;border-radius:4px;padding:1px 7px;"
-                    f"font-size:.60rem;font-weight:600;letter-spacing:.03em;"
-                    f"white-space:nowrap'>{campaign}</span>"
-                )
-            return f"""
-            <div style='display:grid;grid-template-columns:1fr auto;
-                align-items:start;background:#131B28;
-                border:1px solid #1E2D42;border-radius:6px;
-                padding:8px 10px;margin-bottom:5px'>
-              <div>
-                <div style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;
-                            margin-bottom:2px'>
-                  <div style='font-size:.80rem;font-weight:600;color:#CBD5E1'>{prize}</div>
-                  {campaign_tag}
-                </div>
-                <div style='font-size:.68rem;color:#4A5568'>
-                  <b style='color:#94A3B8'>{thresh:,} pts</b>
-                  &nbsp;·&nbsp;{n_elig:,} ({pct:.1f}%) qualify
-                  &nbsp;·&nbsp;{n_seats:,} seats
-                </div>
-              </div>
-              <div style='background:{sb};border:1px solid {sc};
-                color:{sc};border-radius:4px;padding:2px 7px;
-                font-size:.63rem;font-weight:700;letter-spacing:.02em;
-                white-space:nowrap;margin-left:6px;margin-top:2px'>
-                {st_txt}
-              </div>
-            </div>"""
+                return f"Competitive {ratio:.0f}x", ratio
+            return "Accessible", ratio
+
+        def _health_table(group_df):
+            display_df = group_df.sort_values('prize_day', kind='stable') if 'prize_day' in group_df.columns else group_df
+            rows = []
+            for _, row in display_df.iterrows():
+                status, ratio = _health_status(row)
+                rows.append({
+                    'Draw': f"Day {int(row['prize_day'])}" if 'prize_day' in row.index else "-",
+                    'Prize': row['prize'],
+                    'Threshold': f"{int(row['threshold']):,} pts",
+                    'Qualify': f"{int(row['n_eligible']):,} ({float(row['eligible_pct']):.1f}%)",
+                    'Seats': f"{int(row['n_winners']):,}",
+                    'Users / Seat': f"{ratio:.1f}x",
+                    'Health': status,
+                })
+            st.dataframe(rows, use_container_width=True, hide_index=True)
 
         if 'campaign_name' in raffle_df.columns and raffle_df['campaign_name'].nunique() > 1:
-            for campaign_name, group_df in raffle_df.groupby('campaign_name', sort=False):
-                st.markdown(
-                    f"<div style='font-size:.90rem;font-weight:700;color:#E2E8F0;"
-                    f"margin:12px 0 6px'>{campaign_name}</div>",
-                    unsafe_allow_html=True,
-                )
-                rows = list(group_df.iterrows())
-                mid = (len(rows) + 1) // 2
-                left_html = "".join(_prize_card(r) for _, r in rows[:mid])
-                right_html = "".join(_prize_card(r) for _, r in rows[mid:])
-                pc_left, pc_right = st.columns(2)
-                with pc_left:
-                    st.markdown(left_html, unsafe_allow_html=True)
-                with pc_right:
-                    st.markdown(right_html, unsafe_allow_html=True)
+            grouped = list(raffle_df.groupby('campaign_name', sort=False))
+            campaign_tabs = st.tabs([name for name, _ in grouped])
+            for campaign_tab, (campaign_name, group_df) in zip(campaign_tabs, grouped):
+                with campaign_tab:
+                    _health_table(group_df)
         else:
-            rows = list(raffle_df.iterrows())
-            mid = (len(rows) + 1) // 2
-            left_html = "".join(_prize_card(r) for _, r in rows[:mid])
-            right_html = "".join(_prize_card(r) for _, r in rows[mid:])
-            pc_left, pc_right = st.columns(2)
-            with pc_left:
-                st.markdown(left_html, unsafe_allow_html=True)
-            with pc_right:
-                st.markdown(right_html, unsafe_allow_html=True)
+            _health_table(raffle_df)
 
         st.divider()
 
