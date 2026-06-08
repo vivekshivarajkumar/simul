@@ -43,7 +43,7 @@ def render_tab7(tab, res, cfg, helpers):
 
         with jc3:
             u        = users_df.iloc[int(story_uid)]
-            seg_days = int((events_df['user_id'] == story_uid).shape[0])
+            seg_days = int((events_df['user_id'] == story_uid).sum())
             st.markdown(
                 f"<div style='background:rgba(99,129,255,.07);border-radius:8px;"
                 f"padding:8px 14px;font-size:.8rem;color:#8a96b0;margin-top:4px'>"

@@ -1383,6 +1383,16 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             day_pts_all += dp_quiz
             pts_quiz_a[idx] += dp_quiz
 
+            day_trailer = np.zeros(n_active, dtype=np.float64)
+            day_teaser = np.zeros(n_active, dtype=np.float64)
+            day_promo = np.zeros(n_active, dtype=np.float64)
+            day_share = np.zeros(n_active, dtype=np.float64)
+            day_clicks = np.zeros(n_active, dtype=np.float64)
+            day_invite = np.zeros(n_active, dtype=np.float64)
+            day_campaign_ids = np.full(n_active, '', dtype=object)
+            day_campaign_names = np.full(n_active, '', dtype=object)
+            day_campaign_days = np.zeros(n_active, dtype=np.int16)
+
             for state in campaign_state.values():
                 campaign = state['campaign']
                 if not (campaign.start_day <= day < campaign.start_day + campaign.duration_days):
@@ -1457,35 +1467,16 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 )
 
                 day_pts_all += c_day_pts
-
+                day_trailer += dp_tr
+                day_teaser += dp_ts
+                day_promo += dp_pr
+                day_share += dp_sh
+                day_clicks += click_pts_day
+                day_invite += dp_inv
                 campaign_earners = c_day_pts > 0
-                if campaign_earners.any():
-                    for pos in np.where(campaign_earners)[0]:
-                        uid = int(idx[pos])
-                        event_rows.append({
-                            'user_id': uid,
-                            'day': day + 1,
-                            'did_login': bool(logged[pos]),
-                            'streak_count': int(streak_a[uid]),
-                            'pts_login': float(dp_login[pos]),
-                            'pts_streak': float(bonus[pos]),
-                            'pts_push': float(dp_push[pos]),
-                            'pts_trailer': float(dp_tr[pos]),
-                            'pts_teaser': float(dp_ts[pos]),
-                            'pts_promo': float(dp_pr[pos]),
-                            'pts_share': float(dp_sh[pos]),
-                            'pts_clicks': float(click_pts_day[pos]),
-                            'pts_ref': float(dp_ref[pos]),
-                            'pts_quiz': float(dp_quiz[pos]),
-                            'pts_invite_task': float(dp_inv[pos]),
-                            'pts_day_total': float(day_pts_all[pos]),
-                            'cum_pts': 0.0,
-                            'tier_after': 0,
-                            'pts_burned_day': 0.0,
-                            'campaign_id': campaign.campaign_id,
-                            'campaign_name': campaign.movie_name,
-                            'campaign_day': local_day + 1,
-                        })
+                day_campaign_ids[campaign_earners] = campaign.campaign_id
+                day_campaign_names[campaign_earners] = campaign.movie_name
+                day_campaign_days[campaign_earners] = local_day + 1
 
             total_pts[idx] += day_pts_all
             week_pts[idx] += day_pts_all
@@ -1510,20 +1501,53 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             rate = config.tier_upgrade_rate * sp.tier_rate_mult
             tp_n = total_pts[:n_users]
             upgraded_today = np.zeros(n_users, dtype=bool)
+            pts_burned_today = np.zeros(n_users, dtype=np.float32)
             ns = (~upgraded_today) & (tier_a[:n_users] == 0) & (tp_n >= tc_s) & (rng.random(n_users) < rate)
             tier_a[:n_users] = np.where(ns, 1, tier_a[:n_users])
             total_pts[:n_users] -= ns * tc_s
             pts_burned_tier_a[:n_users] += ns * tc_s
+            pts_burned_today[:n_users] += ns * tc_s
             upgraded_today |= ns
             sg = (~upgraded_today) & (tier_a[:n_users] == 1) & (tp_n >= tc_g) & (rng.random(n_users) < rate)
             tier_a[:n_users] = np.where(sg, 2, tier_a[:n_users])
             total_pts[:n_users] -= sg * tc_g
             pts_burned_tier_a[:n_users] += sg * tc_g
+            pts_burned_today[:n_users] += sg * tc_g
             upgraded_today |= sg
             gp = (~upgraded_today) & (tier_a[:n_users] == 2) & (tp_n >= tc_p) & (rng.random(n_users) < rate)
             tier_a[:n_users] = np.where(gp, 3, tier_a[:n_users])
             total_pts[:n_users] -= gp * tc_p
             pts_burned_tier_a[:n_users] += gp * tc_p
+            pts_burned_today[:n_users] += gp * tc_p
+
+            earners = day_pts_all > 0
+            if earners.any():
+                for pos in np.where(earners)[0]:
+                    uid = int(idx[pos])
+                    event_rows.append({
+                        'user_id': uid,
+                        'day': day + 1,
+                        'did_login': bool(logged[pos]),
+                        'streak_count': int(streak_a[uid]),
+                        'pts_login': float(dp_login[pos]),
+                        'pts_streak': float(bonus[pos]),
+                        'pts_push': float(dp_push[pos]),
+                        'pts_trailer': float(day_trailer[pos]),
+                        'pts_teaser': float(day_teaser[pos]),
+                        'pts_promo': float(day_promo[pos]),
+                        'pts_share': float(day_share[pos]),
+                        'pts_clicks': float(day_clicks[pos]),
+                        'pts_ref': float(dp_ref[pos]),
+                        'pts_quiz': float(dp_quiz[pos]),
+                        'pts_invite_task': float(day_invite[pos]),
+                        'pts_day_total': float(day_pts_all[pos]),
+                        'cum_pts': float(total_pts[uid]),
+                        'tier_after': int(tier_a[uid]),
+                        'pts_burned_day': float(pts_burned_today[uid]),
+                        'campaign_id': str(day_campaign_ids[pos]),
+                        'campaign_name': str(day_campaign_names[pos]),
+                        'campaign_day': int(day_campaign_days[pos]),
+                    })
 
             for state in campaign_state.values():
                 campaign = state['campaign']
