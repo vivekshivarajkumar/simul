@@ -3,7 +3,6 @@ tabs/tab7_journey.py
 TAB 7 — User Journey (Story Mode + DB explorer)
 """
 
-import os
 import random
 import inspect
 import pandas as pd
@@ -73,12 +72,15 @@ def render_tab7(tab, res, cfg, helpers):
 
         st.divider()
 
-        # ── DB requirement check ──────────────────────────────────
-        db_exists = os.path.exists(db_layer.DEFAULT_DB)
-        run_list  = db_layer.list_runs() if db_exists else pd.DataFrame()
+        # ── Turso saved-run explorer ──────────────────────────────
+        try:
+            run_list = db_layer.list_runs()
+        except RuntimeError as exc:
+            st.info(str(exc))
+            run_list = pd.DataFrame()
 
-        if not db_exists or len(run_list) == 0:
-            st.info("No saved run yet — run the simulation to auto-save to SQLite.")
+        if len(run_list) == 0:
+            st.info("No saved Turso run yet — run the simulation to auto-save it.")
         else:
             latest = run_list.iloc[0]
             st.caption(

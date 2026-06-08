@@ -350,7 +350,7 @@ def render_sidebar() -> dict:
                 f"💾 Last saved run_id **{st.session_state['last_run_id']}**"
             )
         else:
-            st.caption("💾 The latest completed run is saved to SQLite.")
+            st.caption("💾 The latest completed run is saved to Turso.")
 
     return dict(
         seed_users=seed_users,

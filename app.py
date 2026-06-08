@@ -181,7 +181,7 @@ if settings_changed:
 if run_requested or not _has_prior_run:
     res = run_cached(**vars(cfg))
 
-    with st.spinner("💾 Saving simulation to SQLite…"):
+    with st.spinner("💾 Saving simulation to Turso…"):
         _save_label = (
             f"{scenario} · {seed_users:,} users · "
             f"{pd.Timestamp.now().strftime('%H:%M')}"

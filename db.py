@@ -1,6 +1,6 @@
 """
 db.py
-SQLite persistence layer for the Movie Campaign Simulation.
+Turso/libSQL persistence layer for the Movie Campaign Simulation.
 
 Schema
 ------
@@ -12,19 +12,21 @@ leaderboard_entries – weekly / monthly / all-time appearances
 referral_edges  – directed graph: referrer → referee
 """
 
-import sqlite3
+import os
 import pandas as pd
-from pathlib import Path
+import libsql
 from datetime import datetime
+from pathlib import Path
+from dotenv import load_dotenv
 from simulation import MAX_RAFFLE_TICKETS_PER_PRIZE
 
-DEFAULT_DB = str(Path(__file__).parent / "campaign.db")
+DEFAULT_DB = "libsql://simul-viveksrk.aws-ap-south-1.turso.io"
+TURSO_AUTH_TOKEN_ENV = "TURSO_AUTH_TOKEN"
+load_dotenv(Path(__file__).parent / ".env")
 
 
 # ── Table DDL ─────────────────────────────────────────────────
 _DDL = """
-PRAGMA journal_mode=WAL;
-
 CREATE TABLE IF NOT EXISTS runs (
     run_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     label        TEXT,
@@ -127,10 +129,83 @@ CREATE INDEX IF NOT EXISTS idx_ref_referee  ON referral_edges(run_id, referee_id
 """
 
 
-def get_connection(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.executescript(_DDL)
+def _require_auth_token() -> str:
+    token = os.getenv(TURSO_AUTH_TOKEN_ENV)
+    if not token:
+        try:
+            import streamlit as st
+            token = st.secrets.get(TURSO_AUTH_TOKEN_ENV)
+        except Exception:
+            token = None
+    if not token:
+        raise RuntimeError(
+            f"{TURSO_AUTH_TOKEN_ENV} is required to connect to Turso. "
+            "Set it in your environment or Streamlit secrets before running the app."
+        )
+    return token
+
+
+def _execute_script(conn, script: str) -> None:
+    for stmt in script.split(";"):
+        stmt = stmt.strip()
+        if stmt:
+            conn.execute(stmt)
+
+
+def _normalize_value(value):
+    if pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _insert_dataframe(conn, table: str, df: pd.DataFrame, cols: list[str]) -> None:
+    if df.empty:
+        return
+    placeholders = ",".join("?" for _ in cols)
+    col_names = ",".join(cols)
+    rows = [
+        tuple(_normalize_value(value) for value in row)
+        for row in df[cols].itertuples(index=False, name=None)
+    ]
+    conn.executemany(
+        f"INSERT INTO {table} ({col_names}) VALUES ({placeholders})",
+        rows,
+    )
+
+
+def _insert_rows(conn, sql: str, rows: list[tuple]) -> None:
+    if not rows:
+        return
+    normalized_rows = [
+        tuple(_normalize_value(value) for value in row)
+        for row in rows
+    ]
+    conn.executemany(sql, normalized_rows)
+
+
+def _read_sql(conn, sql: str, params=()) -> pd.DataFrame:
+    cur = conn.execute(sql, params)
+    rows = cur.fetchall()
+    columns = [col[0] for col in cur.description] if cur.description else []
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _fetchone_dict(conn, sql: str, params=()) -> dict:
+    cur = conn.execute(sql, params)
+    row = cur.fetchone()
+    if row is None:
+        return {}
+    columns = [col[0] for col in cur.description]
+    return {col: row[idx] for idx, col in enumerate(columns)}
+
+
+def get_connection(db_path: str = DEFAULT_DB):
+    if not str(db_path).startswith("libsql://"):
+        raise ValueError("Only Turso/libSQL database URLs are supported.")
+    conn = libsql.connect(database=db_path, auth_token=_require_auth_token())
+    _execute_script(conn, _DDL)
     # ── Migrations: add new columns to existing DBs without dropping data ──
     _migrations = [
         "ALTER TABLE daily_events ADD COLUMN pts_quiz REAL DEFAULT 0",
@@ -166,7 +241,10 @@ def clear_all_runs(db_path: str = DEFAULT_DB) -> None:
     for table in _CHILD_TABLES:
         conn.execute(f"DELETE FROM {table}")
     conn.execute("DELETE FROM runs")
-    conn.execute("DELETE FROM sqlite_sequence WHERE name='runs'")
+    try:
+        conn.execute("DELETE FROM sqlite_sequence WHERE name='runs'")
+    except Exception:
+        pass
     conn.commit()
     conn.close()
 
@@ -182,19 +260,18 @@ def save_run(
     if replace_all:
         clear_all_runs(db_path)
     conn = get_connection(db_path)
-    cur  = conn.cursor()
 
     cfg  = res['config']
 
     # ── runs ──────────────────────────────────────────────────
-    cur.execute(
+    cur = conn.execute(
         "INSERT INTO runs (label, scenario, seed_users, campaign_days, "
-        "total_users, k_factor, created_at) VALUES (?,?,?,?,?,?,?)",
+        "total_users, k_factor, created_at) VALUES (?,?,?,?,?,?,?) RETURNING run_id",
         (label, cfg.scenario, cfg.seed_users, cfg.campaign_days,
          res['n_total'], res['k_factor'],
          datetime.utcnow().isoformat()),
     )
-    run_id = cur.lastrowid
+    run_id = int(cur.fetchone()[0])
 
     # ── users ─────────────────────────────────────────────────
     udf = res['users_df'].copy()
@@ -212,7 +289,7 @@ def save_run(
     for c in cols:
         if c not in udf.columns:
             udf[c] = 0.0
-    udf[cols].to_sql('users', conn, if_exists='append', index=False)
+    _insert_dataframe(conn, 'users', udf, cols)
 
     # ── daily_events ──────────────────────────────────────────
     _event_cols = [
@@ -241,7 +318,7 @@ def save_run(
                 'cum_pts': 'max',
                 'tier_after': 'max',
             })
-        edf[_event_cols].to_sql('daily_events', conn, if_exists='append', index=False)
+        _insert_dataframe(conn, 'daily_events', edf, _event_cols)
 
     # ── raffle_entries ────────────────────────────────────────
     raffle_rows = []
@@ -265,7 +342,8 @@ def save_run(
                     float(eu['total_pts'] - thresh) if won else float(eu['total_pts']),
                 ))
     if raffle_rows:
-        cur.executemany(
+        _insert_rows(
+            conn,
             "INSERT INTO raffle_entries VALUES (?,?,?,?,?,?,?,?,?,?)",
             raffle_rows,
         )
@@ -287,7 +365,8 @@ def save_run(
             zip(at['user_ids'], at['points'], at['segments']), 1):
         lb_rows.append((run_id, 'alltime', 1, cfg.campaign_days, rank, uid, pts, seg))
     if lb_rows:
-        cur.executemany(
+        _insert_rows(
+            conn,
             "INSERT INTO leaderboard_entries VALUES (?,?,?,?,?,?,?,?)",
             lb_rows,
         )
@@ -302,7 +381,8 @@ def save_run(
             edges.append((run_id, int(referrer_id), int(referee_id),
                           int(row['join_day']), int(row['generation'])))
         if edges:
-            cur.executemany(
+            _insert_rows(
+                conn,
                 "INSERT INTO referral_edges VALUES (?,?,?,?,?)",
                 edges,
             )
@@ -316,7 +396,7 @@ def save_run(
 
 def list_runs(db_path: str = DEFAULT_DB) -> pd.DataFrame:
     conn = get_connection(db_path)
-    df   = pd.read_sql("SELECT * FROM runs ORDER BY run_id DESC", conn)
+    df   = _read_sql(conn, "SELECT * FROM runs ORDER BY run_id DESC")
     conn.close()
     return df
 
@@ -324,20 +404,22 @@ def list_runs(db_path: str = DEFAULT_DB) -> pd.DataFrame:
 def get_user_profile(user_id: int, run_id: int,
                      db_path: str = DEFAULT_DB) -> dict:
     conn = get_connection(db_path)
-    row  = conn.execute(
+    row = _fetchone_dict(
+        conn,
         "SELECT * FROM users WHERE run_id=? AND user_id=?",
         (run_id, user_id)
-    ).fetchone()
+    )
     conn.close()
-    return dict(row) if row else {}
+    return row
 
 
 def get_user_daily_journey(user_id: int, run_id: int,
                            db_path: str = DEFAULT_DB) -> pd.DataFrame:
     conn = get_connection(db_path)
-    df   = pd.read_sql(
+    df   = _read_sql(
+        conn,
         "SELECT * FROM daily_events WHERE run_id=? AND user_id=? ORDER BY day",
-        conn, params=(run_id, user_id)
+        (run_id, user_id)
     )
     conn.close()
     return df
@@ -346,10 +428,11 @@ def get_user_daily_journey(user_id: int, run_id: int,
 def get_user_raffles(user_id: int, run_id: int,
                      db_path: str = DEFAULT_DB) -> pd.DataFrame:
     conn = get_connection(db_path)
-    df   = pd.read_sql(
+    df   = _read_sql(
+        conn,
         "SELECT prize_label, tier, threshold, tickets, won, pts_before, pts_after "
         "FROM raffle_entries WHERE run_id=? AND user_id=? ORDER BY threshold",
-        conn, params=(run_id, user_id)
+        (run_id, user_id)
     )
     conn.close()
     return df
@@ -358,10 +441,11 @@ def get_user_raffles(user_id: int, run_id: int,
 def get_user_leaderboard_history(user_id: int, run_id: int,
                                  db_path: str = DEFAULT_DB) -> pd.DataFrame:
     conn = get_connection(db_path)
-    df   = pd.read_sql(
+    df   = _read_sql(
+        conn,
         "SELECT lb_type, period, day_end, rank_pos, points "
         "FROM leaderboard_entries WHERE run_id=? AND user_id=? ORDER BY day_end",
-        conn, params=(run_id, user_id)
+        (run_id, user_id)
     )
     conn.close()
     return df
@@ -371,13 +455,14 @@ def get_user_referrals(user_id: int, run_id: int,
                        db_path: str = DEFAULT_DB) -> pd.DataFrame:
     """People this user directly referred."""
     conn = get_connection(db_path)
-    df   = pd.read_sql(
+    df   = _read_sql(
+        conn,
         "SELECT e.referee_id, e.join_day, e.generation, "
         "       u.segment, u.total_pts "
         "FROM referral_edges e "
         "JOIN users u ON u.run_id=e.run_id AND u.user_id=e.referee_id "
         "WHERE e.run_id=? AND e.referrer_id=? ORDER BY e.join_day",
-        conn, params=(run_id, user_id)
+        (run_id, user_id)
     )
     conn.close()
     return df
@@ -387,13 +472,14 @@ def get_referrer_of(user_id: int, run_id: int,
                     db_path: str = DEFAULT_DB) -> dict:
     """Who referred this user (if anyone)."""
     conn = get_connection(db_path)
-    row  = conn.execute(
+    row = _fetchone_dict(
+        conn,
         "SELECT referrer_id, join_day, generation FROM referral_edges "
         "WHERE run_id=? AND referee_id=?",
-        (run_id, user_id)
-    ).fetchone()
+        (run_id, user_id),
+    )
     conn.close()
-    return dict(row) if row else {}
+    return row
 
 
 def search_users(run_id: int, query: str = "",
@@ -411,6 +497,6 @@ def search_users(run_id: int, query: str = "",
     sql = ("SELECT user_id, segment, persona, join_day, generation, "
            "referrer_id, total_pts FROM users WHERE "
            + " AND ".join(where) + " ORDER BY total_pts DESC LIMIT 200")
-    df  = pd.read_sql(sql, conn, params=args)
+    df  = _read_sql(conn, sql, args)
     conn.close()
     return df
