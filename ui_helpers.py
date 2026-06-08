@@ -284,11 +284,3 @@ def fairness_badge(score) -> str:
     if score >= 50:
         return f"🟡 {score:.0f}/100"
     return f"🔴 {score:.0f}/100"
-
-
-def score_color(score) -> str:
-    if score >= 75:
-        return "#16A34A"
-    if score >= 50:
-        return "#B45309"
-    return "#DC2626"

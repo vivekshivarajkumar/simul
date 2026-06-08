@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS users (
     pts_push     REAL,
     pts_trailer  REAL,
     pts_teaser   REAL,
+    pts_promo    REAL DEFAULT 0,
     pts_share    REAL,
     pts_clicks   REAL,
     pts_ref      REAL,
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS daily_events (
     pts_push      REAL,
     pts_trailer   REAL,
     pts_teaser    REAL,
+    pts_promo     REAL DEFAULT 0,
     pts_share     REAL,
     pts_clicks    REAL,
     pts_ref       REAL,
@@ -130,6 +132,8 @@ def get_connection(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
     _migrations = [
         "ALTER TABLE daily_events ADD COLUMN pts_quiz REAL DEFAULT 0",
         "ALTER TABLE users        ADD COLUMN pts_quiz REAL DEFAULT 0",
+        "ALTER TABLE daily_events ADD COLUMN pts_promo REAL DEFAULT 0",
+        "ALTER TABLE users        ADD COLUMN pts_promo REAL DEFAULT 0",
         "ALTER TABLE daily_events ADD COLUMN pts_invite_task REAL DEFAULT 0",
         "ALTER TABLE users        ADD COLUMN pts_invite_task REAL DEFAULT 0",
         "ALTER TABLE daily_events ADD COLUMN tier_after INTEGER DEFAULT 0",
@@ -190,11 +194,14 @@ def save_run(
     # ── users ─────────────────────────────────────────────────
     udf = res['users_df'].copy()
     udf.insert(0, 'run_id', run_id)
-    udf['referrer_id'] = res.get('referrer_series', pd.Series(dtype='Int64',
-                                                               index=udf.index))
+    ref_s = res.get('referrer_series')
+    if ref_s is not None:
+        udf['referrer_id'] = udf['user_id'].map(ref_s)
+    else:
+        udf['referrer_id'] = pd.NA
     cols = ['run_id','user_id','segment','persona','is_gamer','join_day',
             'generation','referrer_id','total_pts','pts_login','pts_streak',
-            'pts_push','pts_trailer','pts_teaser','pts_share','pts_clicks',
+            'pts_push','pts_trailer','pts_teaser','pts_promo','pts_share','pts_clicks',
             'pts_ref','pts_quiz','pts_invite_task']
     # pts_quiz may be absent in older simulation results
     for c in cols:
@@ -205,7 +212,7 @@ def save_run(
     # ── daily_events ──────────────────────────────────────────
     _event_cols = [
         'run_id', 'user_id', 'day', 'did_login', 'streak_count',
-        'pts_login', 'pts_streak', 'pts_push', 'pts_trailer', 'pts_teaser',
+        'pts_login', 'pts_streak', 'pts_push', 'pts_trailer', 'pts_teaser', 'pts_promo',
         'pts_share', 'pts_clicks', 'pts_ref', 'pts_quiz', 'pts_invite_task',
         'pts_day_total', 'cum_pts', 'tier_after', 'pts_burned_day',
     ]
@@ -216,6 +223,19 @@ def save_run(
         for col in _event_cols:
             if col not in edf.columns:
                 edf[col] = 0
+        if edf.duplicated(['run_id', 'user_id', 'day']).any():
+            sum_cols = [
+                'pts_login', 'pts_streak', 'pts_push', 'pts_trailer', 'pts_teaser', 'pts_promo',
+                'pts_share', 'pts_clicks', 'pts_ref', 'pts_quiz', 'pts_invite_task',
+                'pts_day_total', 'pts_burned_day',
+            ]
+            edf = edf.groupby(['run_id', 'user_id', 'day'], as_index=False).agg({
+                'did_login': 'max',
+                'streak_count': 'max',
+                **{col: 'sum' for col in sum_cols},
+                'cum_pts': 'max',
+                'tier_after': 'max',
+            })
         edf[_event_cols].to_sql('daily_events', conn, if_exists='append', index=False)
 
     # ── raffle_entries ────────────────────────────────────────
@@ -223,7 +243,10 @@ def save_run(
     for _, row in res['raffle_df'].iterrows():
         pid    = row['prize_id']
         thresh = row['threshold']
-        elig   = udf[udf['total_pts'] >= thresh][['user_id','total_pts']].copy()
+        elig_mask = udf['total_pts'] >= thresh
+        if 'campaign_tasks_complete' in udf.columns:
+            elig_mask &= udf['campaign_tasks_complete']
+        elig   = udf[elig_mask][['user_id', 'total_pts']].copy()
         if len(elig) > 0:
             elig['tickets'] = (elig['total_pts'] // thresh).astype(int)
             winners_set = set(row.get('actual_winners_list', []))
@@ -265,12 +288,12 @@ def save_run(
         )
 
     # ── referral_edges ────────────────────────────────────────
-    ref_s = res.get('referrer_series')
     if ref_s is not None:
         edges = []
+        users_by_id = res['users_df'].set_index('user_id')
         ref_valid = ref_s.dropna()
         for referee_id, referrer_id in ref_valid.items():
-            row = res['users_df'].iloc[int(referee_id)]
+            row = users_by_id.loc[int(referee_id)]
             edges.append((run_id, int(referrer_id), int(referee_id),
                           int(row['join_day']), int(row['generation'])))
         if edges:

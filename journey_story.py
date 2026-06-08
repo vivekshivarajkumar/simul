@@ -124,6 +124,14 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
                 pts=int(row['pts_teaser']), color='#34d399',
             ))
 
+        # Promo
+        if row.get('pts_promo', 0) > 0:
+            evs_today.append(dict(
+                icon='🎞️', action='Watched Promo',
+                detail='Campaign promo content',
+                pts=int(row['pts_promo']), color='#2dd4bf',
+            ))
+
         # Share
         if row['pts_share'] > 0:
             n_sh = max(1, round(float(row['pts_share']) / 30))
@@ -182,8 +190,8 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
         if row.get('pts_invite_task', 0) > 0:
             evs_today.append(dict(
                 icon='🏁',
-                action='Invite 5 Friends Task Completed',
-                detail='+1,500 pts one-time completion reward',
+                action='Movie Invite Task Completed',
+                detail='Invited enough friends for this campaign',
                 pts=int(row['pts_invite_task']), color='#22c55e',
             ))
 

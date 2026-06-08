@@ -9,7 +9,6 @@ import plotly.graph_objects as go
 
 def render_tab1(tab, res, cfg, helpers):
     fmt_n        = helpers['fmt_n']
-    score_color  = helpers['score_color']
     PLOT_LAYOUT  = helpers['PLOT_LAYOUT']
     axis_style   = helpers['axis_style']
 
@@ -44,6 +43,8 @@ def render_tab1(tab, res, cfg, helpers):
     win_shoot     = cfg.win_shooting_spot
 
     scenario_results = helpers.get('scenario_results', {})
+    run_scenarios_fn = helpers.get('run_scenarios_fn')
+    active_run_fingerprint = helpers.get('active_run_fingerprint')
 
     with tab:
         campaigns_df = res.get('campaigns_df')
@@ -55,14 +56,38 @@ def render_tab1(tab, res, cfg, helpers):
                 axis=1,
             )
             schedule_df['Total Users'] = schedule_df['total_users'].apply(lambda value: f"{int(value):,}")
+            if 'referred_users' in schedule_df.columns:
+                schedule_df['Referred Users'] = schedule_df['referred_users'].apply(lambda value: f"{int(value):,}")
             schedule_df['Total Points'] = schedule_df['total_points'].apply(lambda value: f"{int(value):,}")
             schedule_df['K-Factor'] = schedule_df['k_factor'].apply(lambda value: f"{float(value):.3f}")
+            schedule_cols = ['campaign_name', 'Window']
+            if 'Referred Users' in schedule_df.columns:
+                schedule_cols.append('Referred Users')
+            schedule_cols.extend(['Total Users', 'K-Factor', 'Total Points'])
             st.dataframe(
-                schedule_df[['campaign_name', 'Window', 'Total Users', 'K-Factor', 'Total Points']]
+                schedule_df[schedule_cols]
                     .rename(columns={'campaign_name': 'Movie Campaign'}),
                 use_container_width=True,
                 hide_index=True,
             )
+
+            task_cols = [f'completed_{i}_primary_tasks' for i in range(5)]
+            if all(col in campaigns_df.columns for col in task_cols):
+                st.subheader("✅ Primary Campaign Task Completion")
+                task_df = campaigns_df[['campaign_name', 'completed_all_tasks', 'completed_all_tasks_pct', *task_cols]].copy()
+                for col in ['completed_all_tasks', *task_cols]:
+                    task_df[col] = task_df[col].apply(lambda value: f"{int(value):,}")
+                task_df['completed_all_tasks_pct'] = task_df['completed_all_tasks_pct'].apply(lambda value: f"{float(value):.1f}%")
+                task_df = task_df.rename(columns={
+                    'campaign_name': 'Movie Campaign',
+                    'completed_all_tasks': 'All 4 Primary',
+                    'completed_all_tasks_pct': 'All 4 %',
+                    **{f'completed_{i}_primary_tasks': f'{i} Primary' for i in range(5)},
+                })
+                st.dataframe(task_df, use_container_width=True, hide_index=True)
+                st.caption(
+                    "Primary tasks are trailer, teaser, promo, and movie invite task. Sharing/clicks earn points but do not block raffle entry."
+                )
             st.divider()
 
         # KPI row
@@ -293,9 +318,24 @@ def render_tab1(tab, res, cfg, helpers):
             st.plotly_chart(fig3, use_container_width=True)
             st.caption("Bars = eligible pool. │ white tick = seats. Huge gap → very competitive.")
 
-        # Scenario comparison (all 3 run by default)
+        # Scenario comparison (run on demand)
+        st.subheader("⚖️ Scenario Comparison")
+        compare_col, info_col = st.columns([1, 3])
+        with compare_col:
+            run_compare = st.button(
+                "Compare 3 Scenarios",
+                use_container_width=True,
+            )
+        with info_col:
+            st.caption("Runs Pessimistic, Realistic, and Optimistic only when clicked.")
+
+        if run_compare and run_scenarios_fn is not None:
+            with st.spinner("📊 Comparing all 3 scenarios…"):
+                scenario_results = run_scenarios_fn(**vars(cfg))
+            st.session_state['scenario_results'] = scenario_results
+            st.session_state['scenario_results_fingerprint'] = active_run_fingerprint
+
         if scenario_results:
-            st.subheader("⚖️ Scenario Comparison")
             sc_cols = st.columns(3)
             colors  = {'Pessimistic': '#fb7185', 'Realistic': '#6381ff', 'Optimistic': '#10d9a0'}
             for i, (sc_name, sc_data) in enumerate(scenario_results.items()):

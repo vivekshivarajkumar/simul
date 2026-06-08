@@ -23,6 +23,10 @@ def render_tab4(tab, res, cfg, helpers):
 
     with tab:
         st.subheader("🎟️ Prize Funnel — Eligibility & Fairness Analysis")
+        st.caption(
+            "Raffle eligibility requires both enough points **and** completing the primary campaign tasks "
+            "(trailer, teaser, promo, movie invite task). Sharing and clicks still earn points but do not block entry."
+        )
 
         # Eligibility funnel
         raffle_sorted = raffle_df.sort_values('threshold')
@@ -38,14 +42,21 @@ def render_tab4(tab, res, cfg, helpers):
 
         # Fairness scorecard table
         st.subheader("📋 Fairness Scorecard — Every Prize")
-        disp = raffle_df[['prize', 'threshold', 'n_winners', 'n_eligible',
-                           'eligible_pct', 'total_tickets', 'gini',
-                           'fairness_score', 'days_to_reach']].copy()
-        disp.columns = ['Prize', 'Threshold (pts)', 'Winners', 'Eligible Users',
-                        'Eligible %', 'Total Tickets', 'Gini', 'Fairness Score', 'Est. Days to Reach']
+        score_cols = ['prize', 'threshold', 'n_winners', 'n_eligible', 'eligible_pct',
+                      'total_tickets', 'gini', 'fairness_score', 'days_to_reach']
+        if 'n_blocked_by_tasks' in raffle_df.columns:
+            score_cols.insert(4, 'n_blocked_by_tasks')
+        disp = raffle_df[score_cols].copy()
+        col_names = ['Prize', 'Threshold (pts)', 'Winners', 'Eligible Users', 'Eligible %',
+                     'Total Tickets', 'Gini', 'Fairness Score', 'Est. Days to Reach']
+        if 'n_blocked_by_tasks' in raffle_df.columns:
+            col_names.insert(4, 'Blocked (pts only)')
+        disp.columns = col_names
         disp['Fairness Score']   = disp['Fairness Score'].apply(fairness_badge)
         disp['Threshold (pts)']  = disp['Threshold (pts)'].apply(lambda v: f"{v:,}")
         disp['Eligible Users']   = disp['Eligible Users'].apply(lambda v: f"{v:,}")
+        if 'Blocked (pts only)' in disp.columns:
+            disp['Blocked (pts only)'] = disp['Blocked (pts only)'].apply(lambda v: f"{int(v):,}")
         disp['Total Tickets']    = disp['Total Tickets'].apply(lambda v: f"{v:,}")
         st.dataframe(disp, use_container_width=True, hide_index=True)
 
@@ -71,7 +82,10 @@ def render_tab4(tab, res, cfg, helpers):
         ))
         for i, prize_row in raffle_df[raffle_df['prize'].isin(sel_prizes)].iterrows():
             thresh    = prize_row['threshold']
-            elig_pts  = users_df[users_df['total_pts'] >= thresh]['total_pts'].values
+            elig_mask = users_df['total_pts'] >= thresh
+            if 'campaign_tasks_complete' in users_df.columns:
+                elig_mask &= users_df['campaign_tasks_complete']
+            elig_pts  = users_df.loc[elig_mask, 'total_pts'].values
             if len(elig_pts) > 0:
                 tickets  = np.floor(elig_pts / thresh)
                 x_lor, y_lor = lorenz_curve(tickets)

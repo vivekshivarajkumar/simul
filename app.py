@@ -12,13 +12,13 @@ import pandas as pd
 from simulation import (
     SimConfig, simulate, simulate_all_scenarios,
     SEG_NAMES, SEG_COLORS, PERSONA_NAMES, PERSONA_COLORS,
-    PRIZES, TIER_COLORS, gini_coefficient, lorenz_curve,
+    TIER_COLORS,
 )
 import db as db_layer
 
 from ui_helpers import (
     PALETTE, PLOT_LAYOUT, DARK_CSS,
-    axis_style, rgba, fmt_n, fairness_badge, score_color,
+    axis_style, rgba, fmt_n, fairness_badge,
 )
 from sidebar import render_sidebar
 from tabs.tab1_overview   import render_tab1
@@ -54,6 +54,7 @@ pts_push          = sb['pts_push']
 pts_login         = sb['pts_login']
 pts_trailer       = sb['pts_trailer']
 pts_teaser        = sb['pts_teaser']
+pts_promo         = sb['pts_promo']
 pts_share         = sb['pts_share']
 pts_referral      = sb['pts_referral']
 pts_s7            = sb['pts_s7']
@@ -102,6 +103,7 @@ cfg = SimConfig(
     active_campaign_ids=active_campaign_ids,
     pts_push_notif=pts_push, pts_daily_login=pts_login,
     pts_watch_trailer=pts_trailer, pts_watch_teaser=pts_teaser,
+    pts_watch_promo=pts_promo,
     pts_share_content=pts_share, pts_referral_each=pts_referral,
     pts_streak_7=pts_s7, pts_streak_15=pts_s15, pts_streak_30=pts_s30,
     pts_click_trailer=pts_click_tr, pts_click_teaser=pts_click_ts,
@@ -142,30 +144,62 @@ def run_scenarios(**kwargs):
     return simulate_all_scenarios(c)
 
 
-res = run_cached(**vars(cfg))
-scenario_results = run_scenarios(**vars(cfg))
-
-# Auto-save: each new simulation replaces all prior DB runs
 _run_fp = json.dumps(vars(cfg), sort_keys=True, default=str)
-if st.session_state.get('_db_run_fingerprint') != _run_fp:
+_has_prior_run = 'simulation_result' in st.session_state
+settings_changed = _has_prior_run and st.session_state.get('_active_run_fingerprint') != _run_fp
+
+run_requested = False
+rerun_notice = st.empty()
+if settings_changed:
+    with rerun_notice.container():
+        notice_col, button_col = st.columns([3, 1])
+        with notice_col:
+            st.warning("Settings changed. Rerun to apply.", icon="⚠️")
+        with button_col:
+            run_requested = st.button(
+                "Run / Rerun",
+                type="primary",
+                use_container_width=True,
+            )
+
+if run_requested or not _has_prior_run:
+    res = run_cached(**vars(cfg))
+
     with st.spinner("💾 Saving simulation to SQLite…"):
         _save_label = (
             f"{scenario} · {seed_users:,} users · "
             f"{pd.Timestamp.now().strftime('%H:%M')}"
         )
         _run_id = db_layer.save_run(res, label=_save_label, replace_all=True)
-    st.session_state['_db_run_fingerprint'] = _run_fp
+
+    st.session_state['simulation_result'] = res
+    st.session_state.pop('scenario_results', None)
+    st.session_state.pop('scenario_results_fingerprint', None)
+    st.session_state['active_cfg'] = cfg
+    st.session_state['_active_run_fingerprint'] = _run_fp
     st.session_state['last_run_id'] = _run_id
+    settings_changed = False
+    rerun_notice.empty()
+else:
+    res = st.session_state['simulation_result']
+
+active_cfg = st.session_state.get('active_cfg', cfg)
+active_run_fp = st.session_state.get('_active_run_fingerprint')
+scenario_results = (
+    st.session_state.get('scenario_results', {})
+    if st.session_state.get('scenario_results_fingerprint') == active_run_fp
+    else {}
+)
 
 N  = res['n_total']
 kf = res['k_factor']
 display_seed_users = res['config'].seed_users
 display_campaign_days = res['config'].campaign_days
-selected_campaign_count = len(active_campaign_ids)
+selected_campaign_count = len(active_cfg.active_campaign_ids)
 
 # ── Header ────────────────────────────────────────────────────
 _sc_colors = {'Pessimistic': '#DC2626', 'Realistic': '#0066CC', 'Optimistic': '#16A34A'}
-_sc_color  = _sc_colors[scenario]
+_sc_color  = _sc_colors[active_cfg.scenario]
 st.markdown(
     f"""
     <div style='border-bottom:1px solid #1E2D42;padding-bottom:14px;margin-bottom:4px'>
@@ -180,7 +214,7 @@ st.markdown(
           <span style='background:#131B28;border:1px solid {_sc_color};
                        color:{_sc_color};border-radius:4px;
                        padding:3px 10px;font-size:.70rem;font-weight:700;
-                       letter-spacing:.06em'>{scenario.upper()}</span>
+                       letter-spacing:.06em'>{active_cfg.scenario.upper()}</span>
           <span style='background:#131B28;border:1px solid #1E2D42;
                        color:#94A3B8;border-radius:4px;
                        padding:3px 10px;font-size:.70rem;font-weight:500'>
@@ -218,7 +252,6 @@ t1, t2, t3, t4, t5, t6, t7 = st.tabs([
 helpers = dict(
     fmt_n=fmt_n,
     fairness_badge=fairness_badge,
-    score_color=score_color,
     PLOT_LAYOUT=PLOT_LAYOUT,
     axis_style=axis_style,
     rgba=rgba,
@@ -228,13 +261,15 @@ helpers = dict(
     PERSONA_NAMES=PERSONA_NAMES,
     PERSONA_COLORS=PERSONA_COLORS,
     TIER_COLORS=TIER_COLORS,
+    run_scenarios_fn=run_scenarios,
     scenario_results=scenario_results,
+    active_run_fingerprint=active_run_fp,
 )
 
-render_tab1(t1, res, cfg, helpers)
-render_tab2(t2, res, cfg, helpers)
-render_tab3(t3, res, cfg, helpers)
-render_tab4(t4, res, cfg, helpers)
-render_tab5(t5, res, cfg, helpers)
-render_tab6(t6, res, cfg, helpers)
-render_tab7(t7, res, cfg, helpers)
+render_tab1(t1, res, active_cfg, helpers)
+render_tab2(t2, res, active_cfg, helpers)
+render_tab3(t3, res, active_cfg, helpers)
+render_tab4(t4, res, active_cfg, helpers)
+render_tab5(t5, res, active_cfg, helpers)
+render_tab6(t6, res, active_cfg, helpers)
+render_tab7(t7, res, active_cfg, helpers)

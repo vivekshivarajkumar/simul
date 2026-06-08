@@ -87,8 +87,6 @@ SCENARIO_PARAMS = {
     ),
 }
 
-# Keep legacy name for the comparison helper
-SCENARIO_MULTS = {'Pessimistic': 0.5, 'Realistic': 1.0, 'Optimistic': 1.8}
 TIER_COLORS    = {'bronze': '#cd7f32', 'silver': '#b0b8c1', 'gold': '#f59e0b', 'platinum': '#c084fc'}
 
 
@@ -124,6 +122,7 @@ class SimConfig:
     pts_daily_login:   int = 100
     pts_watch_trailer: int = 250
     pts_watch_teaser:  int = 250
+    pts_watch_promo:   int = 250
     pts_share_content: int = 30
     pts_referral_each: int = 200
 
@@ -180,14 +179,10 @@ class SimConfig:
     # Daily quiz settings
     quiz_per_day:            int   = 1       # quizzes that run each day
     quiz_participation_rate: float = 0.30    # fraction of logged-in users who attempt each quiz
-    quiz_question_pts:       tuple = (100, 200, 300, 500)  # pts per question (variable length)
+    quiz_question_pts:       tuple = (100, 100, 100, 100)  # pts per question (variable length)
 
     # Optional override — set from UI sliders to bypass hardcoded scenario defaults
     scenario_params_override: object = None  # ScenarioParams | None
-
-    @property
-    def scenario_mult(self) -> float:
-        return SCENARIO_MULTS.get(self.scenario, 1.0)
 
     @property
     def scenario_params(self) -> 'ScenarioParams':
@@ -248,12 +243,31 @@ def lorenz_curve(arr: np.ndarray):
     return x_vals, y_vals
 
 
+def _campaign_tasks_ready_mask(
+    n_users: int,
+    config: 'SimConfig',
+    trailer_done: np.ndarray,
+    teaser_done: np.ndarray,
+    promo_done: np.ndarray,
+    invite_done: np.ndarray,
+) -> np.ndarray:
+    """Users who completed primary campaign tasks required for this movie's raffles."""
+    ready = (
+        trailer_done[:n_users]
+        & teaser_done[:n_users]
+        & promo_done[:n_users]
+    )
+    if config.invite_task_required_friends > 0 and config.pts_invite_task > 0:
+        ready &= invite_done[:n_users]
+    return ready
+
+
 def _new_user_lb_pct(weekly_lb: List[dict]) -> float:
     """Share of weekly top-20 spots held by users who joined within a week of that snapshot."""
     new_user_spots = 0
     total_spots = 0
     for wk in weekly_lb:
-        wk_start = (wk['week'] - 1) * 7
+        wk_start = int(wk.get('day_end', wk['week'] * 7)) - 6
         for jd in wk['join_days']:
             total_spots += 1
             if int(jd) >= wk_start - 7:
@@ -304,6 +318,7 @@ def simulate(config: SimConfig):
     pts_push_a    = np.zeros(MAX, dtype=np.float32)
     pts_trailer_a = np.zeros(MAX, dtype=np.float32)
     pts_teaser_a  = np.zeros(MAX, dtype=np.float32)
+    pts_promo_a   = np.zeros(MAX, dtype=np.float32)
     pts_share_a   = np.zeros(MAX, dtype=np.float32)
     pts_clicks_a  = np.zeros(MAX, dtype=np.float32)
     pts_ref_a     = np.zeros(MAX, dtype=np.float32)
@@ -320,6 +335,7 @@ def simulate(config: SimConfig):
     ev_pp     = []   # pts_push
     ev_ptr    = []   # pts_trailer
     ev_pts_ts = []   # pts_teaser
+    ev_ppm    = []   # pts_promo
     ev_psh    = []   # pts_share
     ev_pck    = []   # pts_clicks
     ev_prf    = []   # pts_ref
@@ -341,6 +357,11 @@ def simulate(config: SimConfig):
     push_done  = np.zeros(MAX, dtype=bool)
     referral_count_a = np.zeros(MAX, dtype=np.int16)
     invite_task_done = np.zeros(MAX, dtype=bool)
+    task_trailer_done = np.zeros(MAX, dtype=bool)
+    task_teaser_done  = np.zeros(MAX, dtype=bool)
+    task_promo_done   = np.zeros(MAX, dtype=bool)
+    task_share_done   = np.zeros(MAX, dtype=bool)
+    task_clicks_done  = np.zeros(MAX, dtype=bool)
 
     # ── Weighted avg pts per click (across content types) ─────
     click_wts      = np.array([0.40, 0.30, 0.15, 0.15])
@@ -407,6 +428,7 @@ def simulate(config: SimConfig):
         dp_tr     = did_tr.astype(np.float64) * config.pts_watch_trailer
         day_pts  += dp_tr
         pts_trailer_a[idx] += dp_tr
+        task_trailer_done[idx[did_tr]] = True
 
         # 5. Watch teaser — scaled by scenario content_mult
         ts_p      = np.clip(0.45 * m / 2.5 * 5.0 / D * sp.content_mult, 0.0, 0.20)
@@ -414,6 +436,15 @@ def simulate(config: SimConfig):
         dp_ts     = did_ts.astype(np.float64) * config.pts_watch_teaser
         day_pts  += dp_ts
         pts_teaser_a[idx] += dp_ts
+        task_teaser_done[idx[did_ts]] = True
+
+        # 5b. Watch promo — campaign-specific content task
+        pr_p      = np.clip(0.43 * m / 2.5 * 5.0 / D * sp.content_mult, 0.0, 0.19)
+        did_pr    = rng.random(n_a) < pr_p
+        dp_pr     = did_pr.astype(np.float64) * config.pts_watch_promo
+        day_pts  += dp_pr
+        pts_promo_a[idx] += dp_pr
+        task_promo_done[idx[did_pr]] = True
 
         # 6. Share content — scaled by scenario share_mult
         sh_p      = np.clip(0.22 * m / 2.5 * 4.0 / D * sp.share_mult, 0.0, 0.12)
@@ -421,6 +452,7 @@ def simulate(config: SimConfig):
         dp_sh     = did_share.astype(np.float64) * config.pts_share_content
         day_pts  += dp_sh
         pts_share_a[idx] += dp_sh
+        task_share_done[idx[did_share]] = True
 
         # 7. Clicks received on shared tracking links
         click_pts_day = np.zeros(n_a, dtype=np.float64)
@@ -446,6 +478,8 @@ def simulate(config: SimConfig):
             click_pts_day = clicks * avg_click_pts
             day_pts += click_pts_day
         pts_clicks_a[idx] += click_pts_day
+        got_clicks = click_pts_day > 0
+        task_clicks_done[idx[got_clicks]] = True
 
         # 8. Referrals — scaled by scenario ref_mult, gated on login
         ref_p   = np.clip(0.014 * m * config.referral_conv_rate * sp.ref_mult, 0.0, 0.08)
@@ -479,13 +513,10 @@ def simulate(config: SimConfig):
             total_referrals += n_new
             N                = end
 
-        # 9. Invite task — one-time completion reward after enough successful referrals
+        # 9. Movie invite task — user sends the required invites (not installs)
         dp_invite_task = np.zeros(n_a, dtype=np.float64)
         if config.invite_task_required_friends > 0 and config.pts_invite_task > 0:
-            task_completed = (
-                (referral_count_a[idx] >= config.invite_task_required_friends)
-                & (~invite_task_done[idx])
-            )
+            task_completed = ~invite_task_done[idx]
             if task_completed.any():
                 dp_invite_task = task_completed.astype(np.float64) * config.pts_invite_task
                 day_pts += dp_invite_task
@@ -531,6 +562,7 @@ def simulate(config: SimConfig):
             ev_pp.extend(dp_push[earners].tolist())
             ev_ptr.extend(dp_tr[earners].tolist())
             ev_pts_ts.extend(dp_ts[earners].tolist())
+            ev_ppm.extend(dp_pr[earners].tolist())
             ev_psh.extend(dp_sh[earners].tolist())
             ev_pck.extend(click_pts_day[earners].tolist())
             ev_prf.extend(dp_ref[earners].tolist())
@@ -613,6 +645,12 @@ def simulate(config: SimConfig):
             })
             month_pts[:N] = 0.0  # ← reset for next month
 
+    campaign_tasks_ready = _campaign_tasks_ready_mask(
+        N, config,
+        task_trailer_done, task_teaser_done, task_promo_done,
+        invite_task_done,
+    )
+
     # ── Build DataFrames ──────────────────────────────────────
     users_df = pd.DataFrame({
         'user_id':    np.arange(N),
@@ -630,12 +668,19 @@ def simulate(config: SimConfig):
         'pts_push':   pts_push_a[:N].astype(float),
         'pts_trailer':pts_trailer_a[:N].astype(float),
         'pts_teaser': pts_teaser_a[:N].astype(float),
+        'pts_promo':  pts_promo_a[:N].astype(float),
         'pts_share':  pts_share_a[:N].astype(float),
         'pts_clicks': pts_clicks_a[:N].astype(float),
         'pts_ref':    pts_ref_a[:N].astype(float),
         'pts_quiz':   pts_quiz_a[:N].astype(float),
         'pts_invite_task': pts_invite_task_a[:N].astype(float),
         'invite_task_completed': invite_task_done[:N],
+        'task_trailer_done': task_trailer_done[:N],
+        'task_teaser_done': task_teaser_done[:N],
+        'task_promo_done': task_promo_done[:N],
+        'task_share_done': task_share_done[:N],
+        'task_clicks_done': task_clicks_done[:N],
+        'campaign_tasks_complete': campaign_tasks_ready,
         'successful_referrals': referral_count_a[:N].astype(int),
     })
 
@@ -665,9 +710,11 @@ def simulate(config: SimConfig):
         thresh = thresholds[pid]
         n_win  = n_winners[pid]
 
-        elig_mask  = tp_work >= thresh
-        elig_idx   = np.where(elig_mask)[0]
-        n_elig     = len(elig_idx)
+        pts_elig_mask = tp_work >= thresh
+        elig_mask     = pts_elig_mask & campaign_tasks_ready
+        elig_idx      = np.where(elig_mask)[0]
+        n_elig        = len(elig_idx)
+        n_pts_elig    = int(pts_elig_mask.sum())
 
         if n_elig == 0:
             tickets   = np.array([])
@@ -705,6 +752,8 @@ def simulate(config: SimConfig):
             'threshold':      thresh,
             'n_winners':      n_win,
             'n_eligible':     n_elig,
+            'n_pts_eligible': n_pts_elig,
+            'n_blocked_by_tasks': max(n_pts_elig - n_elig, 0),
             'eligible_pct':   round(elig_pct, 1),
             'total_tickets':  total_tix,
             'gini':           round(gini_val, 3),
@@ -749,6 +798,7 @@ def simulate(config: SimConfig):
         'pts_push':       ev_pp,
         'pts_trailer':    ev_ptr,
         'pts_teaser':     ev_pts_ts,
+        'pts_promo':      ev_ppm,
         'pts_share':      ev_psh,
         'pts_clicks':     ev_pck,
         'pts_ref':        ev_prf,
@@ -865,6 +915,34 @@ def _portfolio_leaderboard(users_df: pd.DataFrame, campaign_days: int) -> Dict[s
     }
 
 
+def _aggregate_portfolio_users(campaign_users_df: pd.DataFrame) -> pd.DataFrame:
+    """Collapse repeated seed users across campaigns into one shared user row."""
+    first_cols = [
+        'segment', 'seg_id', 'persona', 'is_gamer', 'join_day', 'generation',
+    ]
+    sum_cols = [
+        col for col in campaign_users_df.columns
+        if col.startswith('pts_') or col in ('total_pts', 'pts_burned_tier', 'successful_referrals')
+    ]
+    bool_cols = [
+        col for col in campaign_users_df.columns
+        if col.startswith('task_') or col in ('invite_task_completed', 'campaign_tasks_complete')
+    ]
+
+    agg = {col: 'first' for col in first_cols if col in campaign_users_df.columns}
+    agg.update({col: 'sum' for col in sum_cols})
+    agg.update({col: 'max' for col in bool_cols})
+    if 'tier' in campaign_users_df.columns:
+        agg['tier'] = 'max'
+    if 'campaign_id' in campaign_users_df.columns:
+        agg['campaign_id'] = 'nunique'
+
+    users_df = campaign_users_df.groupby('user_id', as_index=False).agg(agg)
+    if 'campaign_id' in users_df.columns:
+        users_df = users_df.rename(columns={'campaign_id': 'campaign_count'})
+    return users_df
+
+
 def simulate_movie_campaigns(config: SimConfig) -> dict:
     campaigns = _selected_movie_campaigns(config.active_campaign_ids)
     horizon_days = max(c.start_day + c.duration_days for c in campaigns)
@@ -878,16 +956,28 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
     referrer_parts = []
     ref_gen_parts = []
     campaign_summaries = []
-    user_offset = 0
+    next_referral_user_id = config.seed_users
+
+    primary_task_cols = [
+        'task_trailer_done', 'task_teaser_done', 'task_promo_done',
+        'invite_task_completed',
+    ]
 
     for campaign_index, campaign in enumerate(campaigns):
         campaign_config = _campaign_result_config(config, campaign, campaign_index)
         result = simulate(campaign_config)
         campaign_user_count = int(result['n_total'])
+        referral_offset = next_referral_user_id
+
+        def map_user_id(uid: int) -> int:
+            uid = int(uid)
+            if uid < config.seed_users:
+                return uid
+            return referral_offset + (uid - config.seed_users)
 
         users = result['users_df'].copy()
         users['campaign_user_id'] = users['user_id'].astype(int)
-        users['user_id'] = users['campaign_user_id'] + user_offset
+        users['user_id'] = users['campaign_user_id'].apply(map_user_id)
         users['join_day'] = users['join_day'].astype(int) + campaign.start_day
         users['campaign_id'] = campaign.campaign_id
         users['campaign_name'] = campaign.movie_name
@@ -898,7 +988,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         events = result['events_df'].copy()
         if len(events) > 0:
             events['campaign_user_id'] = events['user_id'].astype(int)
-            events['user_id'] = events['campaign_user_id'] + user_offset
+            events['user_id'] = events['campaign_user_id'].apply(map_user_id)
             events['campaign_day'] = events['day'].astype(int)
             events['day'] = events['campaign_day'] + campaign.start_day
             events['campaign_id'] = campaign.campaign_id
@@ -911,9 +1001,12 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         raffle_frames.append(raffle)
 
         referrers = result['referrer_series'].copy()
-        valid_referrers = referrers.dropna().astype(int) + user_offset
+        valid_referrers = referrers.dropna().astype(int)
         referrer_series = pd.Series(np.nan, index=users['user_id'].astype(int), name='referrer_id')
-        referrer_series.loc[valid_referrers.index.astype(int) + user_offset] = valid_referrers.values
+        if len(valid_referrers) > 0:
+            mapped_referees = [map_user_id(uid) for uid in valid_referrers.index.astype(int)]
+            mapped_referrers = [map_user_id(uid) for uid in valid_referrers.values]
+            referrer_series.loc[mapped_referees] = mapped_referrers
         referrer_parts.append(referrer_series)
 
         ref_gen = result['ref_gen_df'].copy()
@@ -925,34 +1018,47 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         for item in result['weekly_lb']:
             lb_item = item.copy()
             lb_item['day_end'] = int(lb_item['day_end']) + campaign.start_day
-            lb_item['user_ids'] = [int(uid) + user_offset for uid in lb_item['user_ids']]
+            lb_item['user_ids'] = [map_user_id(uid) for uid in lb_item['user_ids']]
+            lb_item['join_days'] = [int(day) + campaign.start_day for day in lb_item['join_days']]
             lb_item['campaign_id'] = campaign.campaign_id
             lb_item['campaign_name'] = campaign.movie_name
             weekly_lb.append(lb_item)
         for item in result['monthly_lb']:
             lb_item = item.copy()
             lb_item['day_end'] = int(lb_item['day_end']) + campaign.start_day
-            lb_item['user_ids'] = [int(uid) + user_offset for uid in lb_item['user_ids']]
+            lb_item['user_ids'] = [map_user_id(uid) for uid in lb_item['user_ids']]
+            lb_item['join_days'] = [int(day) + campaign.start_day for day in lb_item['join_days']]
             lb_item['campaign_id'] = campaign.campaign_id
             lb_item['campaign_name'] = campaign.movie_name
             monthly_lb.append(lb_item)
 
+        task_counts = users[primary_task_cols].astype(bool).sum(axis=1)
+        task_dist = task_counts.value_counts().reindex(range(len(primary_task_cols) + 1), fill_value=0)
+        task_complete = int(users['campaign_tasks_complete'].sum())
         campaign_summaries.append({
             'campaign_id': campaign.campaign_id,
             'campaign_name': campaign.movie_name,
             'start_day': campaign.start_day + 1,
             'end_day': campaign.start_day + campaign.duration_days,
             'total_users': campaign_user_count,
+            'seed_users': config.seed_users,
+            'referred_users': max(campaign_user_count - config.seed_users, 0),
             'k_factor': result['k_factor'],
             'total_points': float(result['users_df']['total_pts'].sum()),
+            'completed_all_tasks': task_complete,
+            'completed_all_tasks_pct': round(task_complete / max(campaign_user_count, 1) * 100, 1),
+            **{f'completed_{i}_primary_tasks': int(task_dist.loc[i]) for i in range(len(primary_task_cols) + 1)},
         })
-        user_offset += campaign_user_count
+        next_referral_user_id += max(campaign_user_count - config.seed_users, 0)
 
-    users_df = pd.concat(user_frames, ignore_index=True)
+    campaign_users_df = pd.concat(user_frames, ignore_index=True)
+    users_df = _aggregate_portfolio_users(campaign_users_df)
     events_df = pd.concat(event_frames, ignore_index=True) if event_frames else pd.DataFrame()
     daily_df = _aggregate_daily_frames(daily_frames, horizon_days)
+    daily_df['total_users'] = config.seed_users + daily_df['new_users'].cumsum()
+    daily_df['cum_users'] = daily_df['total_users']
     raffle_df = pd.concat(raffle_frames, ignore_index=True)
-    referrer_series = pd.concat(referrer_parts).sort_index()
+    referrer_series = pd.concat(referrer_parts).groupby(level=0).first().sort_index()
 
     ref_gen_df = users_df.groupby('generation').agg(
         count=('user_id', 'count'),
@@ -960,8 +1066,8 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         median_pts=('total_pts', 'median'),
     ).reset_index()
 
-    total_referrals = int(users_df[users_df['campaign_user_id'] >= config.seed_users].shape[0])
-    total_seed_users = int(config.seed_users * len(campaigns))
+    total_referrals = max(int(len(users_df) - config.seed_users), 0)
+    total_seed_users = int(config.seed_users)
     k_factor = round(total_referrals / max(total_seed_users, 1), 3)
 
     fairness = {
@@ -986,6 +1092,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
     })
     return dict(
         users_df=users_df,
+        campaign_users_df=campaign_users_df,
         daily_df=daily_df,
         raffle_df=raffle_df,
         weekly_lb=weekly_lb,

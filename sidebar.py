@@ -152,20 +152,74 @@ def render_sidebar() -> dict:
             })
             st.dataframe(comp, use_container_width=True, hide_index=True)
 
-        with st.expander("⚡ Action Points"):
+        with st.expander("🌐 Global Tasks"):
+            st.caption("App-wide actions — not tied to a specific movie campaign.")
             pts_push       = st.slider("Push Notification (one-time)", 0, 500, 50, 10)
             pts_login      = st.slider("Daily Login",                  10, 500, 100, 10)
-            pts_trailer    = st.slider("Watch Full Trailer",           50, 1000, 250, 25)
-            pts_teaser     = st.slider("Watch Teaser",                 50, 1000, 250, 25)
-            pts_share      = st.slider("Share Content (per share)",    5, 200, 30, 5)
             pts_referral   = st.slider("Referral Bonus (each party)",  50, 1000, 200, 25)
 
-        with st.expander("🌀 Streak Bonuses"):
+        with st.expander("🎬 Campaign Tasks"):
+            st.caption(
+                "Per-movie actions. Trailer, teaser, promo, and the movie invite task are "
+                "required for that movie's raffles."
+            )
+            pts_trailer    = st.slider("Watch Full Trailer",           50, 1000, 250, 25)
+            pts_teaser     = st.slider("Watch Teaser",                 50, 1000, 250, 25)
+            pts_promo      = st.slider("Watch Promo",                    50, 1000, 250, 25)
+            pts_share      = st.slider("Share Content (per share)",    5, 200, 30, 5)
+
+        with st.expander("🌀 Streak Bonuses (Global)"):
             pts_s7  = st.slider("7-Day Streak Bonus",   0, 5_000, 500, 100)
             pts_s15 = st.slider("15-Day Streak Bonus",  0, 10_000, 1_500, 250)
             pts_s30 = st.slider("30-Day Streak Bonus",  0, 20_000, 5_000, 500)
 
-        with st.expander("🔗 Click Points (per click on shared link)"):
+        with st.expander("🧠 Daily Quiz (Global)"):
+            st.caption(
+                "Global task — runs every day. Only logged-in users can participate. "
+                "Each question defaults to **100 points**."
+            )
+
+            qz1, qz2 = st.columns(2)
+            with qz1:
+                quiz_per_day = st.slider(
+                    "Quizzes per day", 0, 4, 1, 1,
+                    help="How many separate quizzes run each day (0 = disabled)",
+                )
+            with qz2:
+                quiz_part_rate = st.slider(
+                    "Participation rate (%)", 5, 100, 30, 5,
+                    help="% of logged-in users who attempt each quiz",
+                ) / 100
+
+            n_questions = st.slider("Questions per quiz", 1, 5, 4, 1)
+
+            st.markdown(
+                "<div style='font-size:.75rem;color:#64748B;margin:6px 0 4px'>" \
+                "Points per question:</div>",
+                unsafe_allow_html=True,
+            )
+
+            _defaults = [100, 100, 100, 100, 100]
+            _q_cols   = st.columns(n_questions)
+            quiz_q_pts = []
+            for qi in range(n_questions):
+                v = _q_cols[qi].number_input(
+                    f"Q{qi+1}",
+                    min_value=0, max_value=10_000,
+                    value=_defaults[qi],
+                    step=50,
+                    key=f"quiz_q{qi+1}_pts",
+                )
+                quiz_q_pts.append(v)
+
+            _total_quiz = quiz_per_day * sum(quiz_q_pts)
+            st.caption(
+                f"Max pts/day per user: **{_total_quiz:,}** "
+                f"({quiz_per_day} quiz{'zes' if quiz_per_day != 1 else ''} × "
+                f"{sum(quiz_q_pts):,} pts if all correct)"
+            )
+
+        with st.expander("🔗 Campaign Click Points (per click on shared link)"):
             pts_click_tr   = st.slider("Trailer Link Click",  5, 200, 50, 5)
             pts_click_ts   = st.slider("Teaser Link Click",   5, 150, 30, 5)
             pts_click_po   = st.slider("Poster Link Click",   1, 100, 15, 5)
@@ -173,9 +227,8 @@ def render_sidebar() -> dict:
 
         with st.expander("🤝 Referral Settings"):
             st.caption(
-                "📌 Points are awarded **only on successful app install**, "
-                "not on referral link clicks. "
-                "The slider below sets what % of referral link recipients actually install."
+                "📌 Global referral points are awarded **only on successful app install**. "
+                "The invite task below is **per movie campaign**."
             )
             ref_conv = st.slider(
                 "Referral → Install Rate (%)",
@@ -184,14 +237,14 @@ def render_sidebar() -> dict:
                      "Points (200 each) go to BOTH parties only on confirmed install.",
             ) / 100
             invite_task_required = st.slider(
-                "Invite Task: Friends Required",
+                "Invite Task: Friends Required (this movie)",
                 min_value=1, max_value=20, value=5, step=1,
-                help="Successful referral installs needed to complete the invite task.",
+                help="Invite sends needed to complete this movie's invite task; installs are tracked separately as referrals.",
             )
             pts_invite_task = st.slider(
-                "Invite Task Completion Bonus",
+                "Invite Task Completion Bonus (this movie)",
                 min_value=0, max_value=10_000, value=1_500, step=250,
-                help="One-time points awarded when the invite task is completed.",
+                help="One-time points when the user sends the required movie invites.",
             )
 
         with st.expander("🎟️ Prize Thresholds (pts to enter raffle)"):
@@ -246,59 +299,13 @@ def render_sidebar() -> dict:
                 f"({tier_silver_cost:,} + {tier_gold_cost:,} + {tier_platinum_cost:,})"
             )
 
-        with st.expander("🧠 Daily Quiz"):
-            st.caption(
-                "Quizzes run every day. Only logged-in users can participate. "
-                "Each question has its own point value — not fixed."
-            )
-
-            qz1, qz2 = st.columns(2)
-            with qz1:
-                quiz_per_day = st.slider(
-                    "Quizzes per day", 0, 4, 1, 1,
-                    help="How many separate quizzes run each day (0 = disabled)",
-                )
-            with qz2:
-                quiz_part_rate = st.slider(
-                    "Participation rate (%)", 5, 100, 30, 5,
-                    help="% of logged-in users who attempt each quiz",
-                ) / 100
-
-            n_questions = st.slider("Questions per quiz", 1, 5, 4, 1)
-
-            st.markdown(
-                "<div style='font-size:.75rem;color:#64748B;margin:6px 0 4px'>" \
-                "Points per question (set each independently):</div>",
-                unsafe_allow_html=True,
-            )
-
-            _defaults = [100, 200, 300, 500, 750]
-            _q_cols   = st.columns(n_questions)
-            quiz_q_pts = []
-            for qi in range(n_questions):
-                v = _q_cols[qi].number_input(
-                    f"Q{qi+1}",
-                    min_value=0, max_value=10_000,
-                    value=_defaults[qi],
-                    step=50,
-                    key=f"quiz_q{qi+1}_pts",
-                )
-                quiz_q_pts.append(v)
-
-            _total_quiz = quiz_per_day * sum(quiz_q_pts)
-            st.caption(
-                f"Max pts/day per user: **{_total_quiz:,}** "
-                f"({quiz_per_day} quiz{'zes' if quiz_per_day != 1 else ''} × "
-                f"{sum(quiz_q_pts):,} pts if all correct)"
-            )
-
         st.divider()
         if 'last_run_id' in st.session_state:
             st.caption(
-                f"💾 Current run auto-saved · run_id **{st.session_state['last_run_id']}**"
+                f"💾 Last saved run_id **{st.session_state['last_run_id']}**"
             )
         else:
-            st.caption("💾 Each simulation auto-saves to SQLite (replaces prior runs)")
+            st.caption("💾 The latest completed run is saved to SQLite.")
 
     return dict(
         seed_users=seed_users,
@@ -311,6 +318,7 @@ def render_sidebar() -> dict:
         pts_login=pts_login,
         pts_trailer=pts_trailer,
         pts_teaser=pts_teaser,
+        pts_promo=pts_promo,
         pts_share=pts_share,
         pts_referral=pts_referral,
         pts_s7=pts_s7,
