@@ -33,7 +33,7 @@ def render_tab2(tab, res, cfg, helpers):
         col_kpis[0].metric("🔗 K-Factor",         f"{kf:.3f}",
                            "= referrals per seed user",
                            delta_color="off" if kf < 1 else "normal")
-        col_kpis[1].metric("👥 Referral Users",   fmt_n(N - seed_users))
+        col_kpis[1].metric("👥 Referred Users",   fmt_n(N - seed_users))
         col_kpis[2].metric("📊 Referral Rate",     f"{(N-seed_users)/seed_users*100:.1f}%")
         col_kpis[3].metric("🌳 Max Gen Depth",
                             str(int(users_df['generation'].max())))
