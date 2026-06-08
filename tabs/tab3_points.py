@@ -26,17 +26,17 @@ def render_tab3(tab, res, cfg, helpers):
         st.subheader("🎯 Points Engine — Campaign-Specific")
         st.caption(
             "This view focuses on movie campaign tasks: trailer, teaser, promo, sharing, link clicks, "
-            "and the movie invite task. Global tasks like login, quiz, streaks, push, and referral bonuses "
+            "verified UGC social posts, and the movie invite task. Global tasks like login, quiz, streaks, push, and referral bonuses "
             "are intentionally excluded here."
         )
 
         action_labels = [
             'Trailer Watch', 'Teaser Watch', 'Promo Watch',
-            'Share Content', 'Link Clicks', 'Movie Invite Task',
+            'Share Content', 'Link Clicks', 'Verified UGC Post', 'Movie Invite Task',
         ]
         action_cols = [
             'pts_trailer', 'pts_teaser', 'pts_promo',
-            'pts_share', 'pts_clicks', 'pts_invite_task',
+            'pts_share', 'pts_clicks', 'pts_ugc', 'pts_invite_task',
         ]
         action_pairs = [
             (label, col)

@@ -16,7 +16,7 @@ TIER_COSTS  = {1: 2_500,     2: 4_000,     3: 5_000}
 # ─────────────────────────────────────────────────────────────
 # 1.  BUILD STORY FROM SIMULATION DATA
 # ─────────────────────────────────────────────────────────────
-def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list:
+def build_user_story(user_id: int, users_df, events_df, referrer_series, campaign_defs=None) -> list:
     """
     Convert a user's daily events rows into a chronological list of
     narrative event dicts ready for rendering.
@@ -32,6 +32,29 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
 
     story    = []
     prev_tier = 0
+
+    def _campaign_context(row, day):
+        campaign_name = row.get('campaign_name', '')
+        campaign_name = str(campaign_name) if pd.notna(campaign_name) else ''
+        campaign_day = int(row.get('campaign_day', 0) or 0)
+        if campaign_name:
+            return campaign_name, campaign_day
+        if not campaign_defs:
+            return '', 0
+        zero_based_day = day - 1
+        candidates = [
+            campaign for campaign in campaign_defs
+            if campaign.start_day <= zero_based_day < campaign.start_day + campaign.duration_days
+        ]
+        if campaign_day > 0:
+            candidates = [
+                campaign for campaign in candidates
+                if zero_based_day - campaign.start_day + 1 == campaign_day
+            ]
+        if len(candidates) == 1:
+            campaign = candidates[0]
+            return campaign.movie_name, zero_based_day - campaign.start_day + 1
+        return '', campaign_day
 
     # ── Pre-build: day → [referee user_ids] ──────────────────
     # referrer_series: index=user_id, value=referrer_id
@@ -69,11 +92,19 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
             pts=200, color='#6381ff', cum=200,
         ))
 
+    fallback_cum = story[0]['cum'] if story else 0
+
     # ── Daily event rows ─────────────────────────────────────
     for _, row in user_evs.iterrows():
         day    = int(row['day'])
         streak = int(row['streak_count'])
         cum    = float(row['cum_pts'])     # end-of-day total (after tier burn)
+        campaign_name, campaign_day = _campaign_context(row, day)
+        campaign_ctx = (
+            f'{campaign_name} · Campaign Day {campaign_day}'
+            if campaign_name and campaign_day > 0
+            else campaign_name
+        )
 
         evs_today = []   # collect this day's events in order
 
@@ -111,24 +142,27 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
         # Trailer
         if row['pts_trailer'] > 0:
             evs_today.append(dict(
-                icon='🎬', action='Watched Full Trailer',
-                detail='3-min theatrical trailer',
+                icon='🎬',
+                action=f'Watched Full Trailer{f" — {campaign_name}" if campaign_name else ""}',
+                detail=f'{campaign_ctx} · 3-min theatrical trailer' if campaign_ctx else '3-min theatrical trailer',
                 pts=int(row['pts_trailer']), color='#10d9a0',
             ))
 
         # Teaser
         if row['pts_teaser'] > 0:
             evs_today.append(dict(
-                icon='▶️', action='Watched Teaser Clip',
-                detail='Short teaser — separate reward from trailer',
+                icon='▶️',
+                action=f'Watched Teaser Clip{f" — {campaign_name}" if campaign_name else ""}',
+                detail=f'{campaign_ctx} · Short teaser — separate reward from trailer' if campaign_ctx else 'Short teaser — separate reward from trailer',
                 pts=int(row['pts_teaser']), color='#34d399',
             ))
 
         # Promo
         if row.get('pts_promo', 0) > 0:
             evs_today.append(dict(
-                icon='🎞️', action='Watched Promo',
-                detail='Campaign promo content',
+                icon='🎞️',
+                action=f'Watched Promo{f" — {campaign_name}" if campaign_name else ""}',
+                detail=f'{campaign_ctx} · Campaign promo content' if campaign_ctx else 'Campaign promo content',
                 pts=int(row['pts_promo']), color='#2dd4bf',
             ))
 
@@ -152,6 +186,19 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
                 pts=int(row['pts_clicks']), color='#f472b6',
             ))
 
+        # Optional social UGC post
+        if row.get('pts_ugc', 0) > 0:
+            evs_today.append(dict(
+                icon='📱',
+                action=f'Verified Social UGC Post{f" — {campaign_name}" if campaign_name else ""}',
+                detail=(
+                    f'{campaign_ctx} · Verified Instagram / YouTube Shorts / Facebook / X / Reddit / ShareChat post'
+                    if campaign_ctx else
+                    'Verified Instagram / YouTube Shorts / Facebook / X / Reddit / ShareChat post'
+                ),
+                pts=int(row['pts_ugc']), color='#38bdf8',
+            ))
+
         # Streak milestone bonus
         if row['pts_streak'] > 0:
             if streak >= 30:
@@ -169,7 +216,8 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
         # Referral installs earned today
         if row['pts_ref'] > 0:
             n_r = max(1, round(float(row['pts_ref']) / 200))
-            # Which specific user IDs joined via this user today?
+            # Which specific user IDs joined via this user today? With quality-gated
+            # referrals, the payout can happen later when the friend completes a task.
             refs_today = day_to_refs.get(day, [])
             if refs_today:
                 shown = refs_today[:8]
@@ -177,11 +225,13 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
                 if len(refs_today) > 8:
                     ids_str += f' +{len(refs_today) - 8} more'
                 ref_detail = f'{n_r} × 200 pts  ·  Referred: {ids_str}'
+                ref_action = f'{n_r} Friend{"s" if n_r > 1 else ""} Installed via Your Referral'
             else:
-                ref_detail = f'{n_r} × 200 pts each'
+                ref_detail = f'{n_r} × 200 pts · referred friend completed a campaign task'
+                ref_action = f'{n_r} Referral Quality Bonus{"es" if n_r > 1 else ""} Unlocked'
             evs_today.append(dict(
                 icon='🎉',
-                action=f'{n_r} Friend{"s" if n_r > 1 else ""} Installed via Your Referral',
+                action=ref_action,
                 detail=ref_detail,
                 pts=int(row['pts_ref']), color='#fb7185',
             ))
@@ -190,8 +240,8 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
         if row.get('pts_invite_task', 0) > 0:
             evs_today.append(dict(
                 icon='🏁',
-                action='Movie Invite Task Completed',
-                detail='Invited enough friends for this campaign',
+                action=f'Movie Invite Task Completed{f" — {campaign_name}" if campaign_name else ""}',
+                detail=f'{campaign_ctx} · Invited enough friends for this campaign' if campaign_ctx else 'Invited enough friends for this campaign',
                 pts=int(row['pts_invite_task']), color='#22c55e',
             ))
 
@@ -207,6 +257,13 @@ def build_user_story(user_id: int, users_df, events_df, referrer_series) -> list
                     color=TIER_COLORS[t],
                 ))
             prev_tier = tier_now
+
+        day_visible_pts = sum(float(ev['pts']) for ev in evs_today)
+        fallback_cum += day_visible_pts
+        if cum <= 0 and fallback_cum > 0:
+            cum = fallback_cum
+        elif cum > 0:
+            fallback_cum = cum
 
         # Set cum on last event of the day, None on others
         for i, ev in enumerate(evs_today):
@@ -237,10 +294,11 @@ def _day_label(day: int, join_day: int) -> str:
 
 
 def render_user_story(user_id: int, users_df, events_df,
-                      referrer_series, PLOT_LAYOUT, axis_style):
+                      referrer_series, PLOT_LAYOUT, axis_style,
+                      campaign_defs=None):
     """Build + render a personalised journey for user_id."""
 
-    story = build_user_story(user_id, users_df, events_df, referrer_series)
+    story = build_user_story(user_id, users_df, events_df, referrer_series, campaign_defs)
 
     if not story:
         st.info(f'User #{user_id} is dormant — no active days recorded.')

@@ -178,6 +178,15 @@ def render_sidebar() -> dict:
             pts_teaser     = st.slider("Watch Teaser",                 50, 1000, 250, 25)
             pts_promo      = st.slider("Watch Promo",                    50, 1000, 250, 25)
             pts_share      = st.slider("Share Content (per share)",    5, 200, 30, 5)
+            pts_ugc        = st.slider(
+                "Verified UGC Social Post (optional)",
+                0, 5_000, 1_000, 100,
+                help=(
+                    "Optional campaign task, not required for raffles. Users may submit multiple posts, "
+                    "but points are awarded only when verified. Platforms: Instagram, YouTube Shorts, "
+                    "Facebook, X, Reddit, ShareChat."
+                ),
+            )
 
         with st.expander("✅ Primary Task Completion Rates"):
             st.caption(
@@ -190,6 +199,16 @@ def render_sidebar() -> dict:
             with cr2:
                 promo_completion_rate   = st.slider("Promo completion (%)",   0, 100, 45, 5) / 100
                 invite_task_completion_rate = st.slider("Invite task completion (%)", 0, 100, 85, 5) / 100
+            ugc_completion_rate = st.slider(
+                "UGC submission volume (%)",
+                0, 100, 20, 2,
+                help="Expected UGC submissions per 100 users over a movie campaign. Users can submit more than once.",
+            ) / 100
+            ugc_verification_rate = st.slider(
+                "UGC verification approval (%)",
+                0, 100, 20, 5,
+                help="Most submissions are rejected because accounts are private, unmapped, non-user accounts, or posts are invalid.",
+            ) / 100
 
         with st.expander("🌀 Streak Bonuses (Global)"):
             pts_s7  = st.slider("7-Day Streak Bonus",   0, 5_000, 500, 100)
@@ -250,14 +269,14 @@ def render_sidebar() -> dict:
 
         with st.expander("🤝 Referral Settings"):
             st.caption(
-                "📌 Global referral points are awarded **only on successful app install**. "
-                "The invite task below is **per movie campaign**."
+                "📌 Referred users get a join bonus on install. Referrers earn their bonus only after "
+                "that friend completes at least one primary movie campaign task."
             )
             ref_conv = st.slider(
                 "Referral → Install Rate (%)",
                 min_value=10, max_value=90, value=50, step=5,
                 help="Out of everyone who receives a referral link, what % actually installs the app? "
-                     "Points (200 each) go to BOTH parties only on confirmed install.",
+                     "The new user gets the join bonus on install; the referrer bonus is quality-gated.",
             ) / 100
             invite_task_required = st.slider(
                 "Invite Task: Friends Required (this movie)",
@@ -346,10 +365,13 @@ def render_sidebar() -> dict:
         pts_teaser=pts_teaser,
         pts_promo=pts_promo,
         pts_share=pts_share,
+        pts_ugc=pts_ugc,
         trailer_completion_rate=trailer_completion_rate,
         teaser_completion_rate=teaser_completion_rate,
         promo_completion_rate=promo_completion_rate,
         invite_task_completion_rate=invite_task_completion_rate,
+        ugc_completion_rate=ugc_completion_rate,
+        ugc_verification_rate=ugc_verification_rate,
         pts_referral=pts_referral,
         pts_s7=pts_s7,
         pts_s15=pts_s15,

@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS users (
     pts_promo    REAL DEFAULT 0,
     pts_share    REAL,
     pts_clicks   REAL,
+    pts_ugc      REAL DEFAULT 0,
     pts_ref      REAL,
     pts_quiz     REAL DEFAULT 0,
     pts_invite_task REAL DEFAULT 0,
@@ -74,6 +75,7 @@ CREATE TABLE IF NOT EXISTS daily_events (
     pts_promo     REAL DEFAULT 0,
     pts_share     REAL,
     pts_clicks    REAL,
+    pts_ugc       REAL DEFAULT 0,
     pts_ref       REAL,
     pts_quiz      REAL DEFAULT 0,
     pts_invite_task REAL DEFAULT 0,
@@ -137,6 +139,8 @@ def get_connection(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
         "ALTER TABLE users        ADD COLUMN pts_promo REAL DEFAULT 0",
         "ALTER TABLE daily_events ADD COLUMN pts_invite_task REAL DEFAULT 0",
         "ALTER TABLE users        ADD COLUMN pts_invite_task REAL DEFAULT 0",
+        "ALTER TABLE daily_events ADD COLUMN pts_ugc REAL DEFAULT 0",
+        "ALTER TABLE users        ADD COLUMN pts_ugc REAL DEFAULT 0",
         "ALTER TABLE daily_events ADD COLUMN tier_after INTEGER DEFAULT 0",
         "ALTER TABLE daily_events ADD COLUMN pts_burned_day REAL DEFAULT 0",
     ]
@@ -203,7 +207,7 @@ def save_run(
     cols = ['run_id','user_id','segment','persona','is_gamer','join_day',
             'generation','referrer_id','total_pts','pts_login','pts_streak',
             'pts_push','pts_trailer','pts_teaser','pts_promo','pts_share','pts_clicks',
-            'pts_ref','pts_quiz','pts_invite_task']
+            'pts_ugc','pts_ref','pts_quiz','pts_invite_task']
     # pts_quiz may be absent in older simulation results
     for c in cols:
         if c not in udf.columns:
@@ -214,7 +218,7 @@ def save_run(
     _event_cols = [
         'run_id', 'user_id', 'day', 'did_login', 'streak_count',
         'pts_login', 'pts_streak', 'pts_push', 'pts_trailer', 'pts_teaser', 'pts_promo',
-        'pts_share', 'pts_clicks', 'pts_ref', 'pts_quiz', 'pts_invite_task',
+        'pts_share', 'pts_clicks', 'pts_ugc', 'pts_ref', 'pts_quiz', 'pts_invite_task',
         'pts_day_total', 'cum_pts', 'tier_after', 'pts_burned_day',
     ]
     edf = res.get('events_df')
@@ -227,7 +231,7 @@ def save_run(
         if edf.duplicated(['run_id', 'user_id', 'day']).any():
             sum_cols = [
                 'pts_login', 'pts_streak', 'pts_push', 'pts_trailer', 'pts_teaser', 'pts_promo',
-                'pts_share', 'pts_clicks', 'pts_ref', 'pts_quiz', 'pts_invite_task',
+                'pts_share', 'pts_clicks', 'pts_ugc', 'pts_ref', 'pts_quiz', 'pts_invite_task',
                 'pts_day_total', 'pts_burned_day',
             ]
             edf = edf.groupby(['run_id', 'user_id', 'day'], as_index=False).agg({

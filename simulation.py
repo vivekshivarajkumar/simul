@@ -172,6 +172,7 @@ class SimConfig:
     pts_watch_teaser:  int = 250
     pts_watch_promo:   int = 250
     pts_share_content: int = 30
+    pts_ugc_social:    int = 1_000
     pts_referral_each: int = 200
 
     # Streak bonuses
@@ -195,6 +196,8 @@ class SimConfig:
     teaser_completion_rate:  float = 0.50
     promo_completion_rate:   float = 0.45
     invite_task_completion_rate: float = 0.85
+    ugc_completion_rate: float = 0.20
+    ugc_verification_rate: float = 0.20
 
     # Prize thresholds
     thresh_shooting_spot:     int = 8_000
@@ -378,6 +381,7 @@ def simulate(config: SimConfig):
     pts_promo_a   = np.zeros(MAX, dtype=np.float32)
     pts_share_a   = np.zeros(MAX, dtype=np.float32)
     pts_clicks_a  = np.zeros(MAX, dtype=np.float32)
+    pts_ugc_a     = np.zeros(MAX, dtype=np.float32)
     pts_ref_a     = np.zeros(MAX, dtype=np.float32)
     pts_quiz_a    = np.zeros(MAX, dtype=np.float32)
     pts_invite_task_a = np.zeros(MAX, dtype=np.float32)
@@ -395,6 +399,7 @@ def simulate(config: SimConfig):
     ev_ppm    = []   # pts_promo
     ev_psh    = []   # pts_share
     ev_pck    = []   # pts_clicks
+    ev_pug    = []   # pts_ugc
     ev_prf    = []   # pts_ref
     ev_pqz    = []   # pts_quiz
     ev_pit    = []   # pts_invite_task
@@ -414,12 +419,14 @@ def simulate(config: SimConfig):
     inactive_days_a = np.zeros(MAX, dtype=np.int16)
     push_done  = np.zeros(MAX, dtype=bool)
     referral_count_a = np.zeros(MAX, dtype=np.int16)
+    referral_reward_paid_a = np.zeros(MAX, dtype=bool)
     invite_task_done = np.zeros(MAX, dtype=bool)
     task_trailer_done = np.zeros(MAX, dtype=bool)
     task_teaser_done  = np.zeros(MAX, dtype=bool)
     task_promo_done   = np.zeros(MAX, dtype=bool)
     task_share_done   = np.zeros(MAX, dtype=bool)
     task_clicks_done  = np.zeros(MAX, dtype=bool)
+    task_ugc_done     = np.zeros(MAX, dtype=bool)
 
     # ── Weighted avg pts per click (across content types) ─────
     click_wts      = np.array([0.40, 0.30, 0.15, 0.15])
@@ -553,11 +560,6 @@ def simulate(config: SimConfig):
         dp_ref  = np.zeros(n_a, dtype=np.float64)
 
         if n_new > 0 and N + n_new < MAX:
-            dp_ref = did_ref.astype(np.float64) * config.pts_referral_each
-            day_pts += dp_ref
-            pts_ref_a[idx] += dp_ref
-            referral_count_a[idx[did_ref]] += 1
-
             end = N + n_new
             new_segs         = rng.choice(len(sp.seg_shares), n_new, p=sp.seg_shares)
             seg_a[N:end]     = new_segs
@@ -590,6 +592,47 @@ def simulate(config: SimConfig):
                 pts_invite_task_a[idx] += dp_invite_task
                 invite_task_done[idx[task_completed]] = True
 
+        # 9a. Optional UGC social post — campaign-specific, not required for raffles.
+        dp_ugc = np.zeros(n_a, dtype=np.float64)
+        did_ugc = np.zeros(n_a, dtype=bool)
+        if config.pts_ugc_social > 0 and config.ugc_completion_rate > 0:
+            # Users may submit multiple UGC posts; only verified posts earn points.
+            # Most submissions are rejected because accounts may be private,
+            # unmapped to the user, or the post may not satisfy campaign rules.
+            ugc_submit_target = np.clip(config.ugc_completion_rate * rate_scale * sp.share_mult, 0.0, 3.0)
+            ugc_submit_p = np.clip(ugc_submit_target / max(D, 1), 0.0, 0.35)
+            ugc_verify_p = np.clip(config.ugc_verification_rate, 0.0, 1.0)
+            submitted_ugc = rng.random(n_a) < ugc_submit_p
+            did_ugc = submitted_ugc & (rng.random(n_a) < ugc_verify_p)
+            if did_ugc.any():
+                dp_ugc = did_ugc.astype(np.float64) * config.pts_ugc_social
+                day_pts += dp_ugc
+                pts_ugc_a[idx] += dp_ugc
+                task_ugc_done[idx[did_ugc]] = True
+
+        # 9b. Quality referral reward — referrer is paid only after the referred user
+        # completes at least one primary campaign task.
+        primary_task_done_today = did_tr | did_ts | did_pr | (dp_invite_task > 0) | did_ugc
+        quality_referees = idx[
+            primary_task_done_today
+            & (referrer_a[idx] >= 0)
+            & (~referral_reward_paid_a[idx])
+        ]
+        if len(quality_referees) > 0:
+            referrers = referrer_a[quality_referees].astype(np.int32)
+            pos_by_user = np.full(MAX, -1, dtype=np.int32)
+            pos_by_user[idx] = np.arange(n_a, dtype=np.int32)
+            referrer_pos = pos_by_user[referrers]
+            valid = referrer_pos >= 0
+            if valid.any():
+                bonus = np.zeros(n_a, dtype=np.float64)
+                np.add.at(bonus, referrer_pos[valid], float(config.pts_referral_each))
+                day_pts += bonus
+                dp_ref += bonus
+                pts_ref_a[idx] += bonus
+                np.add.at(referral_count_a, referrers[valid], 1)
+                referral_reward_paid_a[quality_referees[valid]] = True
+
         # 10. Daily quiz — runs quiz_per_day times each day
         # Only logged-in users may participate; per-question answer rate is segment-weighted.
         dp_quiz = np.zeros(n_a, dtype=np.float64)
@@ -621,6 +664,7 @@ def simulate(config: SimConfig):
             | (logged & (new_s >= 7))
             | did_ref
             | (dp_invite_task > 0)
+            | (dp_ugc > 0)
             | (dp_quiz >= float(sum(config.quiz_question_pts)))
         )
         n_decayed, n_reactivated = _apply_engagement_transitions(
@@ -646,6 +690,7 @@ def simulate(config: SimConfig):
             ev_ppm.extend(dp_pr[earners].tolist())
             ev_psh.extend(dp_sh[earners].tolist())
             ev_pck.extend(click_pts_day[earners].tolist())
+            ev_pug.extend(dp_ugc[earners].tolist())
             ev_prf.extend(dp_ref[earners].tolist())
             ev_pqz.extend(dp_quiz[earners].tolist())
             ev_pit.extend(dp_invite_task[earners].tolist())
@@ -763,6 +808,7 @@ def simulate(config: SimConfig):
         'pts_promo':  pts_promo_a[:N].astype(float),
         'pts_share':  pts_share_a[:N].astype(float),
         'pts_clicks': pts_clicks_a[:N].astype(float),
+        'pts_ugc':    pts_ugc_a[:N].astype(float),
         'pts_ref':    pts_ref_a[:N].astype(float),
         'pts_quiz':   pts_quiz_a[:N].astype(float),
         'pts_invite_task': pts_invite_task_a[:N].astype(float),
@@ -772,6 +818,7 @@ def simulate(config: SimConfig):
         'task_promo_done': task_promo_done[:N],
         'task_share_done': task_share_done[:N],
         'task_clicks_done': task_clicks_done[:N],
+        'task_ugc_done': task_ugc_done[:N],
         'campaign_tasks_complete': campaign_tasks_ready,
         'successful_referrals': referral_count_a[:N].astype(int),
     })
@@ -903,6 +950,7 @@ def simulate(config: SimConfig):
         'pts_promo':      ev_ppm,
         'pts_share':      ev_psh,
         'pts_clicks':     ev_pck,
+        'pts_ugc':        ev_pug,
         'pts_ref':        ev_prf,
         'pts_quiz':       ev_pqz,
         'pts_invite_task': ev_pit,
@@ -1259,6 +1307,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
     inactive_days_a = np.zeros(max_users, dtype=np.int16)
     push_done = np.zeros(max_users, dtype=bool)
     successful_referrals_a = np.zeros(max_users, dtype=np.int16)
+    referral_reward_paid_a = np.zeros(max_users, dtype=bool)
 
     pts_login_a = np.zeros(max_users, dtype=np.float32)
     pts_streak_a = np.zeros(max_users, dtype=np.float32)
@@ -1275,12 +1324,14 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             pts_promo=np.zeros(max_users, dtype=np.float32),
             pts_share=np.zeros(max_users, dtype=np.float32),
             pts_clicks=np.zeros(max_users, dtype=np.float32),
+            pts_ugc=np.zeros(max_users, dtype=np.float32),
             pts_invite_task=np.zeros(max_users, dtype=np.float32),
             task_trailer_done=np.zeros(max_users, dtype=bool),
             task_teaser_done=np.zeros(max_users, dtype=bool),
             task_promo_done=np.zeros(max_users, dtype=bool),
             task_share_done=np.zeros(max_users, dtype=bool),
             task_clicks_done=np.zeros(max_users, dtype=bool),
+            task_ugc_done=np.zeros(max_users, dtype=bool),
             invite_task_completed=np.zeros(max_users, dtype=bool),
             campaign_tasks_complete=np.zeros(max_users, dtype=bool),
             weekly_lb=[],
@@ -1348,10 +1399,6 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             dp_ref = np.zeros(n_active, dtype=np.float64)
             if n_new > 0 and n_users + n_new < max_users:
                 referrer_ids = idx[did_ref]
-                dp_ref = did_ref.astype(np.float64) * config.pts_referral_each
-                day_pts_all += dp_ref
-                pts_ref_a[idx] += dp_ref
-                successful_referrals_a[referrer_ids] += 1
 
                 end = n_users + n_new
                 new_segs = rng.choice(len(sp.seg_shares), n_new, p=sp.seg_shares)
@@ -1388,10 +1435,13 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             day_promo = np.zeros(n_active, dtype=np.float64)
             day_share = np.zeros(n_active, dtype=np.float64)
             day_clicks = np.zeros(n_active, dtype=np.float64)
+            day_ugc = np.zeros(n_active, dtype=np.float64)
             day_invite = np.zeros(n_active, dtype=np.float64)
             day_campaign_ids = np.full(n_active, '', dtype=object)
             day_campaign_names = np.full(n_active, '', dtype=object)
             day_campaign_days = np.zeros(n_active, dtype=np.int16)
+            pos_by_user = np.full(max_users, -1, dtype=np.int32)
+            pos_by_user[idx] = np.arange(n_active, dtype=np.int32)
 
             for state in campaign_state.values():
                 campaign = state['campaign']
@@ -1433,6 +1483,38 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 state['pts_invite_task'][idx] += dp_inv
                 state['invite_task_completed'][idx[did_inv]] = True
 
+                dp_ugc = np.zeros(n_active, dtype=np.float64)
+                did_ugc = np.zeros(n_active, dtype=bool)
+                if config.pts_ugc_social > 0 and config.ugc_completion_rate > 0:
+                    ugc_submit_target = np.clip(config.ugc_completion_rate * rate_scale * sp.share_mult, 0.0, 3.0)
+                    ugc_submit_p = np.clip(ugc_submit_target / max(D, 1), 0.0, 0.35)
+                    ugc_verify_p = np.clip(config.ugc_verification_rate, 0.0, 1.0)
+                    submitted_ugc = rng.random(n_active) < ugc_submit_p
+                    did_ugc = submitted_ugc & (rng.random(n_active) < ugc_verify_p)
+                    dp_ugc = did_ugc.astype(np.float64) * config.pts_ugc_social
+                    c_day_pts += dp_ugc
+                    state['pts_ugc'][idx] += dp_ugc
+                    state['task_ugc_done'][idx[did_ugc]] = True
+
+                primary_task_done_today = did_tr | did_ts | did_pr | did_inv | did_ugc
+                quality_referees = idx[
+                    primary_task_done_today
+                    & (referrer_a[idx] >= 0)
+                    & (~referral_reward_paid_a[idx])
+                ]
+                if len(quality_referees) > 0:
+                    referrers = referrer_a[quality_referees].astype(np.int32)
+                    referrer_pos = pos_by_user[referrers]
+                    valid = referrer_pos >= 0
+                    if valid.any():
+                        bonus = np.zeros(n_active, dtype=np.float64)
+                        np.add.at(bonus, referrer_pos[valid], float(config.pts_referral_each))
+                        day_pts_all += bonus
+                        dp_ref += bonus
+                        pts_ref_a[idx] += bonus
+                        np.add.at(successful_referrals_a, referrers[valid], 1)
+                        referral_reward_paid_a[quality_referees[valid]] = True
+
                 sh_p = np.clip(0.22 * m / 2.5 * 4.0 / D * sp.share_mult, 0.0, 0.12)
                 did_share = rng.random(n_active) < sh_p
                 dp_sh = did_share.astype(np.float64) * config.pts_share_content
@@ -1472,6 +1554,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                 day_promo += dp_pr
                 day_share += dp_sh
                 day_clicks += click_pts_day
+                day_ugc += dp_ugc
                 day_invite += dp_inv
                 campaign_earners = c_day_pts > 0
                 day_campaign_ids[campaign_earners] = campaign.campaign_id
@@ -1537,6 +1620,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
                         'pts_promo': float(day_promo[pos]),
                         'pts_share': float(day_share[pos]),
                         'pts_clicks': float(day_clicks[pos]),
+                        'pts_ugc': float(day_ugc[pos]),
                         'pts_ref': float(dp_ref[pos]),
                         'pts_quiz': float(dp_quiz[pos]),
                         'pts_invite_task': float(day_invite[pos]),
@@ -1610,7 +1694,8 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
         c_total = (
             state['pts_trailer'][:n_users] + state['pts_teaser'][:n_users]
             + state['pts_promo'][:n_users] + state['pts_share'][:n_users]
-            + state['pts_clicks'][:n_users] + state['pts_invite_task'][:n_users]
+            + state['pts_clicks'][:n_users] + state['pts_ugc'][:n_users]
+            + state['pts_invite_task'][:n_users]
         )
         state['campaign_tasks_complete'][:n_users] = _campaign_tasks_ready_mask(
             n_users, config,
@@ -1639,6 +1724,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             'pts_promo': state['pts_promo'][active_users].astype(float),
             'pts_share': state['pts_share'][active_users].astype(float),
             'pts_clicks': state['pts_clicks'][active_users].astype(float),
+            'pts_ugc': state['pts_ugc'][active_users].astype(float),
             'pts_invite_task': state['pts_invite_task'][active_users].astype(float),
             'invite_task_completed': state['invite_task_completed'][active_users],
             'task_trailer_done': state['task_trailer_done'][active_users],
@@ -1646,6 +1732,7 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
             'task_promo_done': state['task_promo_done'][active_users],
             'task_share_done': state['task_share_done'][active_users],
             'task_clicks_done': state['task_clicks_done'][active_users],
+            'task_ugc_done': state['task_ugc_done'][active_users],
             'campaign_tasks_complete': state['campaign_tasks_complete'][active_users],
             'successful_referrals': successful_referrals_a[active_users].astype(int),
             'campaign_id': campaign.campaign_id,

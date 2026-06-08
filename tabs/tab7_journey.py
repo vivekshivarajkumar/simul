@@ -5,11 +5,12 @@ TAB 7 — User Journey (Story Mode + DB explorer)
 
 import os
 import random
+import inspect
 import pandas as pd
 import streamlit as st
 import db as db_layer
 import journey_story
-from simulation import SEG_NAMES
+from simulation import DEFAULT_MOVIE_CAMPAIGNS, SEG_NAMES
 
 
 def render_tab7(tab, res, cfg, helpers):
@@ -58,7 +59,7 @@ def render_tab7(tab, res, cfg, helpers):
         st.divider()
 
         # ── Personalised story ────────────────────────────────────
-        journey_story.render_user_story(
+        story_kwargs = dict(
             user_id=int(story_uid),
             users_df=users_df,
             events_df=events_df,
@@ -66,6 +67,9 @@ def render_tab7(tab, res, cfg, helpers):
             PLOT_LAYOUT=PLOT_LAYOUT,
             axis_style=axis_style,
         )
+        if 'campaign_defs' in inspect.signature(journey_story.render_user_story).parameters:
+            story_kwargs['campaign_defs'] = DEFAULT_MOVIE_CAMPAIGNS
+        journey_story.render_user_story(**story_kwargs)
 
         st.divider()
 
