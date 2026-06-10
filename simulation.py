@@ -1893,6 +1893,13 @@ def simulate_movie_campaigns(config: SimConfig) -> dict:
 def simulate_all_scenarios(config: SimConfig):
     results = {}
     for sc in ['Pessimistic', 'Realistic', 'Optimistic']:
-        cfg        = SimConfig(**{**vars(config), 'scenario': sc})
+        # Scenario comparison should use each scenario's own baseline multipliers.
+        # The active run may have fine-tuning overrides from the sidebar; keeping
+        # that override here would make all three scenarios simulate identically.
+        cfg = SimConfig(**{
+            **vars(config),
+            'scenario': sc,
+            'scenario_params_override': None,
+        })
         results[sc] = simulate(cfg)
     return results

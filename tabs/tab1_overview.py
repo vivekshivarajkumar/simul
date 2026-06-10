@@ -285,7 +285,7 @@ def render_tab1(tab, res, cfg, helpers):
                 use_container_width=True,
             )
         with info_col:
-            st.caption("Runs Pessimistic, Realistic, and Optimistic only when clicked.")
+            st.caption("Runs Pessimistic, Realistic, and Optimistic baseline assumptions only when clicked.")
 
         if run_compare and run_scenarios_fn is not None:
             with st.spinner("📊 Comparing all 3 scenarios…"):
